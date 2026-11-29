@@ -20,9 +20,6 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   # Incremental compilation adds overhead and never hits on cold CI runners.
   CARGO_INCREMENTAL: "0"
-  # Coverage needs nightly. Pinned to a known-good one to dodge latest-nightly rustc
-  # ICEs; bump forward periodically.
-  NIGHTLY: nightly-2026-07-13
 
 jobs:
   # Cross-platform clippy and tests on feature sets without video (no FFmpeg required)
@@ -113,15 +110,13 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      # CoreML code only builds here, so these tests report coverage too, on the coverage
-      # nightly so that their lines merge with the other uploads.
+      # CoreML code only builds here, so these tests report coverage too.
       - name: Tests (coreml + annotate, including the CoreML regression test)
         if: matrix.os == 'macos-latest'
         run: |
-          rustup toolchain install ${{ env.NIGHTLY }} --profile minimal --component llvm-tools-preview
-          cargo +${{ env.NIGHTLY }} llvm-cov --no-report --no-default-features --features coreml,annotate
-          cargo +${{ env.NIGHTLY }} llvm-cov --no-report --no-default-features --features coreml,annotate --test integration_test -- test_coreml_model_loads_and_warms_up --ignored --exact
-          cargo +${{ env.NIGHTLY }} llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
+          cargo llvm-cov --no-report --no-default-features --features coreml,annotate
+          cargo llvm-cov --no-report --no-default-features --features coreml,annotate --test integration_test -- test_coreml_model_loads_and_warms_up --ignored --exact
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
 
       - name: Upload coverage to Codecov (macOS)
         if: matrix.os == 'macos-latest'
@@ -174,11 +169,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # llvm-cov needs nightly.
-      - name: Set up Rust nightly
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.NIGHTLY }}
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -202,7 +194,7 @@ jobs:
       # runners skip them. Only the thin CLI entry point is left out.
       - name: Coverage (annotate + cuda-preprocess, including ignored)
         run: |
-          cargo +${{ env.NIGHTLY }} llvm-cov --no-default-features --features annotate,cuda-preprocess \
+          cargo llvm-cov --no-default-features --features annotate,cuda-preprocess \
             --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs' -- --include-ignored
 
       - name: Upload coverage to Codecov
@@ -418,11 +410,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.NIGHTLY }}
+        uses: dtolnay/rust-toolchain@stable
 
-      # Nightly toolchain version in rustc -V already gives this job a unique cache key
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

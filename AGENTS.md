@@ -43,7 +43,7 @@ cargo test --no-default-features --features annotate test_boxes_xyxy
 # Lint exactly as CI (ci.yml `test` job; macOS swaps in "coreml,annotate")
 cargo clippy --all-targets --no-default-features --features annotate,track -- -D warnings
 
-# Format (checked with --check in ci.yml and format.yml)
+# Format (checked with --check in ci.yml)
 cargo fmt --all
 
 # Wasm checks (ci.yml `wasm` job)
@@ -57,7 +57,7 @@ cd web && npm ci && npm run build
 cargo run -- predict
 ```
 
-- CI matrix (`ci.yml`): `test` on ubuntu/macos/windows (ubuntu lints `annotate,track` and leaves its tests to `coverage`, lints and tests `annotate,cuda,tensorrt`, and lints `annotate,openvino`, `annotate,openvino-native` and `annotate,cuda-preprocess`; macOS uploads its CoreML test coverage); `cuda` on the self-hosted GPU runner (same-repo PRs only; runs `annotate,cuda-preprocess` coverage with `--include-ignored`); `test-video` in FFmpeg 7.1/8.0/9.0 Linux containers (`--features annotate,video`); video builds on macOS (Homebrew FFmpeg 9) and Windows (FFmpeg 8.1/9.0); `wasm`; `coverage` (nightly, adds `openvino-native`) uploads to Codecov; `.github/codecov.yml` carries every flag forward so commits that skip a job keep its coverage.
+- CI matrix (`ci.yml`): `test` on ubuntu/macos/windows (ubuntu lints `annotate,track` and leaves its tests to `coverage`, lints and tests `annotate,cuda,tensorrt`, and lints `annotate,openvino`, `annotate,openvino-native` and `annotate,cuda-preprocess`; macOS uploads its CoreML test coverage); `cuda` on the self-hosted GPU runner (same-repo PRs only; runs `annotate,cuda-preprocess` coverage with `--include-ignored`); `test-video` in FFmpeg 7.1/8.0/9.0 Linux containers (`--features annotate,video`); video builds on macOS (Homebrew FFmpeg 9) and Windows (FFmpeg 8.1/9.0); `wasm`; `coverage` (adds `openvino-native`) uploads to Codecov; `.github/codecov.yml` carries every flag forward so commits that skip a job keep its coverage.
 - First native build downloads ONNX Runtime binaries (ort `download-binaries` feature), so builds need network once.
 
 ## Architecture
@@ -73,7 +73,7 @@ Rust workspace with two crates plus an npm wrapper, all versioned together from 
 ## Conventions
 
 - Every source file starts with the `// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license` header — Ultralytics Actions adds them automatically; don't add or revert manually.
-- Ultralytics Actions (`format.yml`) also runs prettier (YAML/JSON/Markdown), codespell, and a nightly `cargo fmt` check on PRs; expect bot commits on your PR branch. Format markdown exactly as the bot does, never with unpinned defaults: `npx prettier@3.8.5 --print-width 120 --write`, adding `--tab-width 4` for `docs/**/*.md`.
+- Ultralytics Actions (`format.yml`) also runs prettier (YAML/JSON/Markdown), and codespell on PRs; expect bot commits on your PR branch. Format markdown exactly as the bot does, never with unpinned defaults: `npx prettier@3.8.5 --print-width 120 --write`, adding `--tab-width 4` for `docs/**/*.md`.
 - Lints are strict: clippy `all`/`pedantic`/`nursery`/`cargo` plus `missing_docs` and `unsafe_code` warn in the root crate's `[lints]` (`crates/web` sets only the latter two; CI promotes all to errors with `-D warnings`), and `src/lib.rs`/`src/main.rs` deny `dead_code` — document all public items and delete unused code.
 - Unit tests live inline in `src/` modules; integration tests in `tests/integration_test.rs`. The e2e tests that download models/images (e.g. `test_run_prediction_e2e`) are `#[ignore]`d — run them explicitly with `-- --ignored`; macOS CI runs `test_coreml_model_loads_and_warms_up` this way. The plain suite passes offline: `src/batch.rs` skips when `yolo26n.onnx` cannot be downloaded, and `src/annotate.rs` renders without labels until `Arial.ttf` is cached under `dirs::config_dir()/Ultralytics/`.
 - Version bumps update root `Cargo.toml`, `crates/web/Cargo.toml`, `web/package.json`, and both lockfiles together (`publish.yml` runs `cargo publish --locked`). On push to main, `publish.yml` tags `v{version}`, creates the GitHub release, and publishes to crates.io when that tag is missing, and `npm-publish.yml` publishes `@ultralytics/yolo` when that version is missing from npm, so merging a bump releases both.

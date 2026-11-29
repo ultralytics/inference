@@ -551,7 +551,6 @@ impl SourceIterator {
     ///
     /// Failures are returned; the caller records them once via `webcam_init_failed`.
     #[cfg(feature = "video")]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     #[allow(unsafe_code)]
     fn open_webcam(&mut self, idx: u32) -> Result<()> {
         ffmpeg::init().ok();
