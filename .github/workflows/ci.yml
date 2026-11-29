@@ -192,10 +192,18 @@ jobs:
       # One run covers the src/cuda_inference.rs kernel tests, which need a real
       # device, and the GPU inference tests, which are #[ignore]d so that hosted
       # runners skip them. Only the thin CLI entry point is left out.
+      # ONNX Runtime loads its CUDA and TensorRT providers from the test binary's folder.
+      # Since Cargo 1.100 that is build/<package>/<hash>/out/, where ort-sys does not
+      # link them, so the first run only builds and lists the tests and the links are
+      # added before the real run.
       - name: Coverage (annotate + cuda-preprocess, including ignored)
         run: |
-          cargo llvm-cov --no-default-features --features annotate,cuda-preprocess \
-            --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs' -- --include-ignored
+          cargo llvm-cov --no-report --no-default-features --features annotate,cuda-preprocess -- --list
+          for dir in target/llvm-cov-target/debug/build/ultralytics-inference/*/out; do
+            ln -sf "$PWD"/target/llvm-cov-target/debug/libonnxruntime_providers_* "$dir"/
+          done
+          cargo llvm-cov --no-report --no-default-features --features annotate,cuda-preprocess -- --include-ignored
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
 
       - name: Upload coverage to Codecov
         continue-on-error: true
