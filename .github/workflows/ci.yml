@@ -25,7 +25,7 @@ env:
   NIGHTLY: nightly-2026-07-13
 
 jobs:
-  # Cross-platform tests (default features only - no video/ffmpeg required)
+  # Cross-platform clippy and tests on feature sets without video (no FFmpeg required)
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

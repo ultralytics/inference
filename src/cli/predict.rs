@@ -31,7 +31,6 @@ use crate::{error, verbose, warn};
 /// Loads (downloading if needed) the model, iterates the source, and prints, annotates, and
 /// saves results according to `args`. Errors are reported to stderr and exit the process,
 /// since this is the CLI entry point.
-#[cfg_attr(coverage_nightly, coverage(off))]
 pub fn run_prediction(args: &PredictArgs) {
     run(args, None);
 }
@@ -39,13 +38,11 @@ pub fn run_prediction(args: &PredictArgs) {
 /// Run the `track` command: [`run_prediction`] with a tracker over the frames, saving to
 /// `runs/<task>/track`.
 #[cfg(feature = "track")]
-#[cfg_attr(coverage_nightly, coverage(off))]
 pub fn run_tracking(args: &TrackArgs) {
     run(&args.predict, Some(&args.tracker));
 }
 
 /// Predict, and track with `tracker` (a tracker name or YAML file) when given.
-#[cfg_attr(coverage_nightly, coverage(off))]
 #[allow(
     clippy::too_many_lines,
     clippy::cast_precision_loss,
@@ -538,7 +535,6 @@ struct SourceTracker {
 }
 
 #[cfg(feature = "track")]
-#[cfg_attr(coverage_nightly, coverage(off))]
 impl SourceTracker {
     /// Load the tracker `name` for `model` and have `model` add the loose result it needs,
     /// exiting when the task has no boxes or the tracker cannot be loaded.

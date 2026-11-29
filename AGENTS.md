@@ -34,7 +34,7 @@ After opening a PR:
 # Build (native; default features = annotate + visualize)
 cargo build
 
-# Run all tests as CI does on Linux/Windows (macOS CI uses "coreml,annotate")
+# Run all tests as CI does on Windows (Linux runs them in the coverage job; macOS CI uses "coreml,annotate")
 cargo test --no-default-features --features annotate,track
 
 # Run one test by name filter (add -- --ignored --exact for the network e2e tests)
