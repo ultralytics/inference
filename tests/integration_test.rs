@@ -417,7 +417,9 @@ fn test_tracked_masks_fit_their_boxes() {
     if !models_available(&["yolo26n-seg.onnx"]) {
         return;
     }
-    let frame = bus_window(&image::open(BUS).unwrap(), Some(0), 640);
+    // 642 px wide, so the letterbox padding is no multiple of the mask stride and the prototypes
+    // are upsampled before cropping.
+    let frame = bus_window(&image::open(BUS).unwrap(), Some(0), 642);
     let cfg = InferenceConfig::new().with_retina_masks(true);
     let mut seg = YOLOModel::load_with_config("yolo26n-seg.onnx", cfg).unwrap();
     // A first ByteTrack frame shows every detection with its own box.
@@ -425,8 +427,9 @@ fn test_tracked_masks_fit_their_boxes() {
         .track_image(&frame, String::new(), "bytetrack")
         .unwrap()
         .remove(0);
+    let drawn = ultralytics_inference::annotate::annotate_image(&frame, &tracked, None);
     let (boxes, masks) = (tracked.boxes.unwrap(), tracked.masks.unwrap());
-    assert_eq!(masks.data.dim(), (boxes.len(), 800, 640));
+    assert_eq!(masks.data.dim(), (boxes.len(), 800, 642));
     let mut bus_pixel = None;
     for ((mask, xyxy), cls) in masks
         .data
@@ -462,10 +465,12 @@ fn test_tracked_masks_fit_their_boxes() {
     let annotated = ultralytics_inference::annotate::annotate_image(&frame, &result, None);
     let (x, y) = (x as u32, y as u32);
     assert_ne!(annotated.get_pixel(x, y), frame.get_pixel(x, y));
+    assert_ne!(drawn.get_pixel(x, y), frame.get_pixel(x, y));
 }
 
 /// Appearance re-associates: the camera jumps 120 px while the frame is dark, and `TrackTrack`
-/// keeps the third person's id only when it also matches by `ReID` features.
+/// keeps the third person's id only when it also matches by `ReID` features. `BoT-SORT` and
+/// `Deep OC-SORT` with `ReID` keep the first two people.
 #[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
 #[test]
 fn test_reid_recovers_a_track_motion_loses() {
@@ -486,10 +491,9 @@ fn test_reid_recovers_a_track_motion_loses() {
         })
         .collect();
     let dir = tempdir().unwrap();
-    let last_ids = |with_reid: &str| {
-        let yaml = dir.path().join(format!("tracktrack_reid_{with_reid}.yaml"));
-        let config =
-            format!("tracker_type: tracktrack\ngmc_method: none\nwith_reid: {with_reid}\n");
+    let last_ids = |tracker: &str, with_reid: &str| {
+        let yaml = dir.path().join(format!("{tracker}_reid_{with_reid}.yaml"));
+        let config = format!("tracker_type: {tracker}\ngmc_method: none\nwith_reid: {with_reid}\n");
         std::fs::write(&yaml, config).unwrap();
         let mut model = YOLOModel::load("yolo26n.onnx").unwrap();
         let mut ids = Vec::new();
@@ -505,9 +509,20 @@ fn test_reid_recovers_a_track_motion_loses() {
         }
         ids
     };
-    let (motion, appearance) = (last_ids("False"), last_ids("True"));
+    let (motion, appearance) = (
+        last_ids("tracktrack", "False"),
+        last_ids("tracktrack", "True"),
+    );
     assert!(!motion.contains(&3.0), "{motion:?}");
     assert!(appearance.contains(&3.0), "{appearance:?}");
+    // The other appearance trackers keep the first two people across the jump with ReID too.
+    for tracker in ["botsort", "deepocsort"] {
+        let ids = last_ids(tracker, "True");
+        assert!(
+            ids.contains(&1.0) && ids.contains(&2.0),
+            "{tracker}: {ids:?}"
+        );
+    }
 }
 
 // GPU inference tests. Gated on the `cuda` feature and `#[ignore]`d so they run
