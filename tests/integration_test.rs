@@ -245,6 +245,132 @@ fn test_depth_cpu_matches_cuda() {
     assert!(mean_abs < 0.05, "cpu vs cuda depth differs by {mean_abs} m");
 }
 
+/// Whether every model in `names` is present or downloadable, so the end-to-end tests below run
+/// in CI, which has network, and skip offline instead of letting the CLI exit the test process.
+fn models_available(names: &[&str]) -> bool {
+    names
+        .iter()
+        .all(|name| ultralytics_inference::download::try_download_model(name).is_ok())
+}
+
+/// The OCR command on its default model and images, like `ultralytics-inference predict --ocr`
+/// without `--model` or `--source`, saving and printing what it reads.
+#[cfg(feature = "annotate")]
+#[test]
+fn test_ocr_cli_reads_default_images() {
+    use ultralytics_inference::download::{DEFAULT_IMAGES, download_images};
+    use ultralytics_inference::ocr::{DEFAULT_ORIENTATION, DEFAULT_RECOGNIZER};
+    if !models_available(&["yolo26n-text.onnx", DEFAULT_RECOGNIZER, DEFAULT_ORIENTATION])
+        || download_images(DEFAULT_IMAGES).len() != DEFAULT_IMAGES.len()
+    {
+        return;
+    }
+    run_prediction(&PredictArgs {
+        model: None,
+        source: None,
+        ocr: Some(DEFAULT_RECOGNIZER.to_string()),
+        save: true,
+        verbose: true,
+        ..predict_args("unused", None, false)
+    });
+}
+
+/// Tracks a pan across bus.jpg, with the objects gone for two frames midway, through the `track`
+/// command with every tracker on a detect and an OBB model, and through `YOLOModel::track_image`.
+#[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
+#[test]
+fn test_track_video_with_every_tracker() {
+    use image::{DynamicImage, GenericImageView};
+    use ultralytics_inference::cli::args::TrackArgs;
+    use ultralytics_inference::cli::predict::run_tracking;
+    use ultralytics_inference::io::VideoWriter;
+
+    if !models_available(&["yolo26n.onnx", "yolo26n-text.onnx"]) {
+        return;
+    }
+    let bus = image::open(BUS).unwrap();
+    let (w, h) = (640, 800);
+    let frames: Vec<DynamicImage> = (0..12u32)
+        .map(|i| {
+            if matches!(i, 6 | 7) {
+                DynamicImage::new_rgb8(w, h)
+            } else {
+                bus.crop_imm(i * 14, 100, w, h)
+            }
+        })
+        .collect();
+    assert_eq!(
+        bus.dimensions().0,
+        810,
+        "the pan assumes the 810 px wide bus.jpg"
+    );
+
+    // The saved video takes the source's name, so a unique one counts this test's saves.
+    let dir = tempdir().unwrap();
+    let video = dir.path().join("track_e2e_pan.mp4");
+    let mut writer = VideoWriter::new(&video, w as usize, h as usize, 10.0).unwrap();
+    for frame in &frames {
+        writer.write_frame(frame).unwrap();
+    }
+    writer.finish().unwrap();
+    let saved = || {
+        glob::glob("runs/*/track*/track_e2e_pan.mp4")
+            .unwrap()
+            .count()
+    };
+    let before = saved();
+
+    let runs = [
+        "botsort",
+        "bytetrack",
+        "ocsort",
+        "deepocsort",
+        "fasttrack",
+        "tracktrack",
+    ]
+    .map(|tracker| ("yolo26n.onnx", tracker));
+    for (model, tracker) in runs
+        .into_iter()
+        .chain([("yolo26n-text.onnx", "tracktrack")])
+    {
+        run_tracking(&TrackArgs {
+            predict: PredictArgs {
+                source: Some(video.to_string_lossy().into_owned()),
+                imgsz: None,
+                batch: 2,
+                save: true,
+                verbose: true,
+                ..predict_args(model, None, false)
+            },
+            tracker: tracker.to_string(),
+        });
+    }
+    assert_eq!(saved(), before + runs.len() + 1);
+
+    // The library API keeps the bus's track id across the pan and restarts ids after a reset.
+    let mut model = ultralytics_inference::YOLOModel::load("yolo26n.onnx").unwrap();
+    let bus_id = |model: &mut ultralytics_inference::YOLOModel, frame: &DynamicImage| {
+        let results = model
+            .track_image(frame, String::new(), "bytetrack")
+            .unwrap();
+        let boxes = results[0].boxes.as_ref().unwrap();
+        boxes
+            .cls()
+            .iter()
+            .position(|&c| (c - 5.0).abs() < 0.5) // COCO class 5 is the bus
+            .and_then(|i| boxes.id().map(|ids| ids[i]))
+    };
+    let ids: Vec<_> = frames[..6].iter().map(|f| bus_id(&mut model, f)).collect();
+    assert!(
+        ids.iter().all(|&id| id.is_some() && id == ids[0]),
+        "{ids:?}"
+    );
+    model.reset_tracker();
+    let results = model.track(BUS, "bytetrack").unwrap();
+    let ids = results[0].boxes.as_ref().unwrap().id().unwrap().to_vec();
+    assert!(ids.contains(&1.0), "{ids:?}");
+}
+
 // GPU inference tests. Gated on the `cuda` feature and `#[ignore]`d so they run
 // only on the self-hosted GPU CI (via `--include-ignored`), never on hosted
 // runners. They auto-download `yolo26n.onnx` and the bus.jpg sample.
