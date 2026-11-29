@@ -304,35 +304,42 @@ fn test_default_model_and_images() {
     );
 }
 
+// The tracking tests below need `track` and `video`, which only the coverage job builds together,
+// so the segmentation and ReID models they download stay out of the other jobs.
+
+/// A 800 px tall window of bus.jpg starting at `x` and `width` wide, or a dark frame for `None`.
+#[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
+fn bus_window(bus: &image::DynamicImage, x: Option<u32>, width: u32) -> image::DynamicImage {
+    x.map_or_else(
+        || image::DynamicImage::new_rgb8(width, 800),
+        |x| bus.crop_imm(x, 100, width, 800),
+    )
+}
+
 /// Tracks a pan across bus.jpg, with the objects gone for two frames midway, through the `track`
-/// command with every tracker on a detect and an OBB model, and through `YOLOModel::track_image`.
+/// command with every tracker on detect, segment and OBB models, and through
+/// `YOLOModel::track_image`.
 #[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
 #[test]
 fn test_track_video_with_every_tracker() {
     use image::DynamicImage;
+    use ultralytics_inference::YOLOModel;
     use ultralytics_inference::cli::args::TrackArgs;
     use ultralytics_inference::cli::predict::run_tracking;
     use ultralytics_inference::io::VideoWriter;
 
-    if !models_available(&["yolo26n.onnx", "yolo26n-text.onnx"]) {
+    if !models_available(&["yolo26n.onnx", "yolo26n-seg.onnx", "yolo26n-text.onnx"]) {
         return;
     }
     let bus = image::open(BUS).unwrap();
-    let (w, h) = (640, 800);
     let frames: Vec<DynamicImage> = (0..12u32)
-        .map(|i| {
-            if matches!(i, 6 | 7) {
-                DynamicImage::new_rgb8(w, h)
-            } else {
-                bus.crop_imm(i * 14, 100, w, h)
-            }
-        })
+        .map(|i| bus_window(&bus, (!matches!(i, 6 | 7)).then_some(i * 14), 640))
         .collect();
 
     // The saved video takes the source's name, so a unique one counts this test's saves.
     let dir = tempdir().unwrap();
     let video = dir.path().join("track_e2e_pan.mp4");
-    let mut writer = VideoWriter::new(&video, w as usize, h as usize, 10.0).unwrap();
+    let mut writer = VideoWriter::new(&video, 640, 800, 10.0).unwrap();
     for frame in &frames {
         writer.write_frame(frame).unwrap();
     }
@@ -351,6 +358,7 @@ fn test_track_video_with_every_tracker() {
         ("yolo26n.onnx", "deepocsort", None),
         ("yolo26n.onnx", "fasttrack", None),
         ("yolo26n.onnx", "tracktrack", None),
+        ("yolo26n-seg.onnx", "bytetrack", None),
         // Text boxes are oriented, and tiles cut each frame into overlapping windows.
         ("yolo26n-text.onnx", "tracktrack", Some(0)),
     ];
@@ -373,8 +381,8 @@ fn test_track_video_with_every_tracker() {
     assert_eq!(saved(), before + runs.len());
 
     // The library API keeps the bus's track id across the pan and restarts ids after a reset.
-    let mut model = ultralytics_inference::YOLOModel::load("yolo26n.onnx").unwrap();
-    let bus_id = |model: &mut ultralytics_inference::YOLOModel, frame: &DynamicImage| {
+    let mut model = YOLOModel::load("yolo26n.onnx").unwrap();
+    let bus_id = |model: &mut YOLOModel, frame: &DynamicImage| {
         let results = model
             .track_image(frame, String::new(), "bytetrack")
             .unwrap();
@@ -394,6 +402,112 @@ fn test_track_video_with_every_tracker() {
     let results = model.track(BUS, "bytetrack").unwrap();
     let ids = results[0].boxes.as_ref().unwrap().id().unwrap().to_vec();
     assert!(ids.contains(&1.0), "{ids:?}");
+}
+
+/// Tracked instance masks: with `retina_masks` each box keeps an original-size mask inside it and
+/// the bus's mask fills most of its box; without it the masks stay at the model input size and
+/// drawing scales them back onto the bus.
+#[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn test_tracked_masks_fit_their_boxes() {
+    use image::GenericImageView;
+    use ultralytics_inference::YOLOModel;
+
+    if !models_available(&["yolo26n-seg.onnx"]) {
+        return;
+    }
+    let frame = bus_window(&image::open(BUS).unwrap(), Some(0), 640);
+    let cfg = InferenceConfig::new().with_retina_masks(true);
+    let mut seg = YOLOModel::load_with_config("yolo26n-seg.onnx", cfg).unwrap();
+    // A first ByteTrack frame shows every detection with its own box.
+    let tracked = seg
+        .track_image(&frame, String::new(), "bytetrack")
+        .unwrap()
+        .remove(0);
+    let (boxes, masks) = (tracked.boxes.unwrap(), tracked.masks.unwrap());
+    assert_eq!(masks.data.dim(), (boxes.len(), 800, 640));
+    let mut bus_pixel = None;
+    for ((mask, xyxy), cls) in masks
+        .data
+        .outer_iter()
+        .zip(boxes.xyxy().outer_iter())
+        .zip(boxes.cls())
+    {
+        let set: Vec<(usize, usize)> = mask
+            .indexed_iter()
+            .filter(|&(_, &v)| v > 0.0)
+            .map(|(i, _)| i)
+            .collect();
+        let inside = |v: usize, lo: f32, hi: f32| (lo - 2.0..=hi + 2.0).contains(&(v as f32));
+        assert!(!set.is_empty());
+        assert!(
+            set.iter()
+                .all(|&(y, x)| inside(x, xyxy[0], xyxy[2]) && inside(y, xyxy[1], xyxy[3]))
+        );
+        if (cls - 5.0).abs() < 0.5 {
+            let area = (xyxy[2] - xyxy[0]) * (xyxy[3] - xyxy[1]);
+            assert!(set.len() as f32 > 0.5 * area);
+            bus_pixel = Some(set[set.len() / 2]);
+        }
+    }
+
+    let mut seg = YOLOModel::load("yolo26n-seg.onnx").unwrap();
+    let result = seg.predict_image(&frame, String::new()).unwrap().remove(0);
+    let masks = &result.masks.as_ref().unwrap().data;
+    let (count, mask_h, mask_w) = masks.dim();
+    assert!(count > 0);
+    assert_eq!((mask_h, mask_w), (640, 640));
+    let (y, x) = bus_pixel.expect("the bus is segmented");
+    let annotated = ultralytics_inference::annotate::annotate_image(&frame, &result, None);
+    let (x, y) = (x as u32, y as u32);
+    assert_ne!(annotated.get_pixel(x, y), frame.get_pixel(x, y));
+}
+
+/// Appearance re-associates: the camera jumps 120 px while the frame is dark, and `TrackTrack`
+/// keeps the third person's id only when it also matches by `ReID` features.
+#[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
+#[test]
+fn test_reid_recovers_a_track_motion_loses() {
+    use ultralytics_inference::YOLOModel;
+
+    if !models_available(&["yolo26n.onnx", "yolo26n-reid.onnx"]) {
+        return;
+    }
+    let bus = image::open(BUS).unwrap();
+    let frames: Vec<_> = (0..10u32)
+        .map(|i| {
+            let x = match i {
+                0..5 => Some(i * 10),
+                5 | 6 => None,
+                _ => Some(160 + (i - 7) * 10),
+            };
+            bus_window(&bus, x, 560)
+        })
+        .collect();
+    let dir = tempdir().unwrap();
+    let last_ids = |with_reid: &str| {
+        let yaml = dir.path().join(format!("tracktrack_reid_{with_reid}.yaml"));
+        let config =
+            format!("tracker_type: tracktrack\ngmc_method: none\nwith_reid: {with_reid}\n");
+        std::fs::write(&yaml, config).unwrap();
+        let mut model = YOLOModel::load("yolo26n.onnx").unwrap();
+        let mut ids = Vec::new();
+        for frame in &frames {
+            let results = model
+                .track_image(frame, String::new(), yaml.to_str().unwrap())
+                .unwrap();
+            ids = results[0]
+                .boxes
+                .as_ref()
+                .and_then(|b| b.id().map(|i| i.to_vec()))
+                .unwrap_or_default();
+        }
+        ids
+    };
+    let (motion, appearance) = (last_ids("False"), last_ids("True"));
+    assert!(!motion.contains(&3.0), "{motion:?}");
+    assert!(appearance.contains(&3.0), "{appearance:?}");
 }
 
 // GPU inference tests. Gated on the `cuda` feature and `#[ignore]`d so they run
