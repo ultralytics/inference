@@ -444,6 +444,16 @@ mod tests {
         assert!(err.contains("Model file not found"));
     }
 
+    /// A missing release asset is a permanent error: it fails without leaving a file behind.
+    #[test]
+    #[ignore = "requests a missing GitHub release asset; requires network"]
+    fn test_missing_asset_fails_without_leaving_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("missing.onnx");
+        assert!(download_file(&format!("{ASSETS_BASE_URL}/missing.onnx"), &dest).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn test_normalize_model_path() {
         // no extension -> append .onnx
