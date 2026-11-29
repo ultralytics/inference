@@ -421,10 +421,12 @@ jobs:
       # A virtual camera at /dev/video0 that plays a 640x480 test pattern until the job ends.
       # Building the module takes about 40 s, so it runs while Rust compiles. The module builds
       # against whatever kernel the image ships, so a failure only skips the webcam test.
+      # udev sets the device permissions after modprobe returns, so chmod waits for it.
       - name: Start a camera
         run: |
           nohup sh -c 'sudo apt-get install -y ffmpeg v4l2loopback-dkms &&
             sudo modprobe v4l2loopback video_nr=0 exclusive_caps=1 &&
+            sudo udevadm settle &&
             sudo chmod a+rw /dev/video0 &&
             ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc=size=640x480:rate=30 -pix_fmt yuyv422 -f v4l2 /dev/video0 ||
             touch "$RUNNER_TEMP/camera.failed"' > "$RUNNER_TEMP/camera.log" 2>&1 &
