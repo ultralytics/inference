@@ -39,8 +39,10 @@ For a pip or archive install, set one of them:
 **Linux**
 
 ```bash
-# pip
-export LD_LIBRARY_PATH=$(python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
+# pip: the wheel names the library libopenvino_c.so.<version>, so link the plain name beside it
+libs=$(python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
+ln -sf "$libs"/libopenvino_c.so.* "$libs/libopenvino_c.so"
+export LD_LIBRARY_PATH=$libs
 
 # archive
 source "/path/to/extracted-folder/setupvars.sh"
@@ -59,8 +61,10 @@ call "C:\path\to\extracted-folder\setupvars.bat"
 **macOS**
 
 ```bash
-# pip
-export DYLD_LIBRARY_PATH=$(python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
+# pip: the wheel names the library libopenvino_c.<version>.dylib, so link the plain name beside it
+libs=$(python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
+ln -sf "$libs"/libopenvino_c.*.dylib "$libs/libopenvino_c.dylib"
+export DYLD_LIBRARY_PATH=$libs
 
 # archive
 source "/path/to/extracted-folder/setupvars.sh"

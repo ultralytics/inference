@@ -415,8 +415,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # ffmpeg and v4l2loopback give the webcam test a real camera below.
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang ffmpeg v4l2loopback-dkms
+
+      # A virtual camera at /dev/video0 that plays a 640x480 test pattern until the job ends.
+      - name: Start a camera
+        run: |
+          sudo modprobe v4l2loopback video_nr=0 exclusive_caps=1
+          sudo chmod a+rw /dev/video0
+          nohup ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc=size=640x480:rate=30 -pix_fmt yuyv422 -f v4l2 /dev/video0 > "$RUNNER_TEMP/camera.log" 2>&1 &
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -429,16 +437,35 @@ jobs:
       - name: Ensure toolchain
         run: rustup show
 
-      - name: Install cargo-llvm-cov
+      - name: Install cargo-llvm-cov and uv
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,uv
 
+      # The OpenVINO runtime from pip, which names its C library libopenvino_c.so.<version>,
+      # so the plain name the loader looks for is linked beside it (docs/OPENVINO.md), and a
+      # detect export made the way users make one.
+      - name: Install OpenVINO and export a model
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv ov
+          uv pip install --python ov ultralytics openvino --extra-index-url https://download.pytorch.org/whl/cpu
+          ov/bin/yolo export model=yolo26n.pt format=openvino
+          libs=$(ov/bin/python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
+          ln -sf "$libs"/libopenvino_c.so.* "$libs/libopenvino_c.so"
+          echo "LD_LIBRARY_PATH=$libs" >> "$GITHUB_ENV"
+          echo "OPENVINO_TEST_MODEL=$PWD/yolo26n_openvino_model" >> "$GITHUB_ENV"
+
+      # The second run adds the ignored tests that need the OpenVINO model and the camera.
+      # The report excludes code that host-side tests cannot exercise: the minifb viewer
+      # window (GUI), the thin CLI entry point, and the wasm32-only web crate. The CUDA
+      # kernel is reported by the GPU job instead.
       - name: Coverage
-        # Exclude code that host-side unit tests cannot exercise: the minifb viewer
-        # window (GUI), the thin CLI entry point, and the wasm32-only web crate. The
-        # CUDA kernel is reported by the GPU job instead.
-        run: cargo llvm-cov --features annotate,video,visualize,track,openvino-native --workspace --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
+        run: |
+          cargo llvm-cov --no-report --features annotate,video,visualize,track,openvino-native --workspace
+          cargo llvm-cov --no-report --features annotate,video,visualize,track,openvino-native --workspace --test integration_test -- --ignored --exact test_openvino_model_predicts test_webcam_source_reads_frames
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
+          cat "$RUNNER_TEMP/camera.log"
 
       - name: Upload coverage to Codecov
         continue-on-error: true

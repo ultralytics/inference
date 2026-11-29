@@ -61,6 +61,25 @@ fn test_openvino_model_predicts() {
     assert!(results[0].boxes.as_ref().is_some_and(|b| b.len() >= 4));
 }
 
+/// Reads frames from webcam 0, which CI provides as a `v4l2loopback` device fed a 640x480
+/// test pattern by `ffmpeg`.
+#[cfg(all(feature = "video", target_os = "linux"))]
+#[test]
+#[ignore = "needs a 640x480 camera at /dev/video0"]
+fn test_webcam_source_reads_frames() {
+    use ultralytics_inference::{Source, SourceIterator};
+
+    let frames = SourceIterator::new(Source::from("0")).unwrap().take(5);
+    let mut count = 0;
+    for (i, frame) in frames.enumerate() {
+        let (img, meta) = frame.unwrap();
+        assert_eq!((img.width(), img.height()), (640, 480));
+        assert_eq!((meta.frame_idx, meta.path.as_str()), (i, "Webcam 0"));
+        count += 1;
+    }
+    assert_eq!(count, 5);
+}
+
 /// End-to-end `CoreML` test covering two known regressions:
 ///
 /// 1. **Issue #148 / PR #149**: `GatherElements op: Out of range` during warmup.
