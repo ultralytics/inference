@@ -1,0 +1,9 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
+# Codecov configuration: https://docs.codecov.com/docs/codecovyml-reference
+# Carry each flag forward from the last commit that uploaded it, so GPU coverage (same-repo runs only) keeps counting
+# on fork PRs that skip that job.
+
+flag_management:
+  default_rules:
+    carryforward: true

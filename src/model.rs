@@ -255,13 +255,11 @@ impl YOLOModel {
     /// # Errors
     ///
     /// Returns an error if the model file doesn't exist or can't be loaded.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn load_with_config<P: AsRef<Path>>(path: P, config: InferenceConfig) -> Result<Self> {
         Self::load_session(path.as_ref(), config, true)
     }
 
     /// [`Self::load_with_config`], trying a CUDA graph when `graph` allows one.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn load_session(path: &Path, mut config: InferenceConfig, graph: bool) -> Result<Self> {
         #[cfg(feature = "cuda-preprocess")]
         let gpu = gpu_work();
@@ -1084,7 +1082,6 @@ impl YOLOModel {
     /// to reproduce the one already preprocessed, so that one is fed instead.
     ///
     /// Associated fn (not method) so callers can split-borrow other fields of `YOLOModel`.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn run_batch<'s, T>(
         session: &'s mut Session,
         input_name: &str,
@@ -1201,7 +1198,6 @@ impl YOLOModel {
     /// for large semantic segmentation outputs; only an f16 output is converted into an owned
     /// f32 copy.
     #[allow(clippy::too_many_arguments)]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn postprocess_outputs(
         outputs: &ort::session::SessionOutputs<'_>,
         output_names: &[String],
@@ -1350,7 +1346,6 @@ impl YOLOModel {
     ///
     /// This pre-allocates memory and optimizes the execution graph for faster
     /// subsequent inferences. Warmup is automatically called on first predict.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn warmup(&mut self) -> Result<()> {
         if self.warmed_up {
             return Ok(());
@@ -1415,7 +1410,6 @@ impl YOLOModel {
     }
 
     /// Extract metadata from the ONNX model session.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub(crate) fn extract_metadata(session: &Session) -> Result<ModelMetadata> {
         // Get metadata from the model
         let model_metadata = session.metadata().map_err(|e| {
@@ -1485,7 +1479,6 @@ impl YOLOModel {
     /// # Errors
     ///
     /// Returns an error if the file is missing and not downloadable, or fails to load.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub(crate) fn companion_session(&self, path: &Path) -> Result<Session> {
         let path = if path.exists() {
             path.to_path_buf()
@@ -1539,7 +1532,6 @@ impl YOLOModel {
     /// # Errors
     ///
     /// Returns an error if the image can't be loaded or inference fails.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn predict<P: AsRef<Path>>(&mut self, path: P) -> Result<Vec<Results>> {
         let path = path.as_ref();
 
@@ -1569,7 +1561,6 @@ impl YOLOModel {
     /// Returns an error if the image can't be loaded, inference fails, or the tracker or its
     /// `ReID` model can't be loaded.
     #[cfg(feature = "track")]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn track<P: AsRef<Path>>(&mut self, path: P, tracker: &str) -> Result<Vec<Results>> {
         self.tracked(tracker, |model| model.predict(path))
     }
@@ -1580,7 +1571,6 @@ impl YOLOModel {
     ///
     /// Returns an error if inference fails, or the tracker or its `ReID` model can't be loaded.
     #[cfg(feature = "track")]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn track_image(
         &mut self,
         image: &DynamicImage,
@@ -1637,7 +1627,6 @@ impl YOLOModel {
     /// # Returns
     ///
     /// Vector of Results.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn predict_image(&mut self, image: &DynamicImage, path: String) -> Result<Vec<Results>> {
         let results = if self.config.tile.is_some() {
             self.predict_tiled(image, path)?
@@ -2025,7 +2014,6 @@ impl YOLOModel {
     /// # Errors
     ///
     /// Returns an error if the download or inference fails.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn predict_default(&mut self) -> Result<Vec<Results>> {
         let mut all_results = Vec::new();
         for url in default_images(self.task()) {
@@ -2070,7 +2058,6 @@ impl YOLOModel {
     /// # Errors
     ///
     /// Returns an error if inference fails.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn predict_batch(
         &mut self,
         images: &[DynamicImage],
@@ -2091,7 +2078,6 @@ impl YOLOModel {
     }
 
     /// Internal method to run inference on a batch of image references.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn predict_internal(
         &mut self,
         images: &[&DynamicImage],
@@ -2249,7 +2235,6 @@ impl YOLOModel {
     }
 
     /// Run a single forward pass for warmup, discarding outputs.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn run_warmup(
         session: &mut Session,
         input_name: &str,
@@ -2269,7 +2254,6 @@ impl YOLOModel {
     }
 
     /// Associated fn (not method) so callers can split-borrow other fields of `YOLOModel`.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn run_timed<'s>(
         session: &'s mut Session,
         inputs: Vec<(
@@ -2289,7 +2273,6 @@ impl YOLOModel {
     /// Feed an input tensor of either precision and run timed inference.
     ///
     /// Associated fn (not method) so callers can split-borrow other fields of `YOLOModel`.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn run_input<
         's,
         T: ort::value::PrimitiveTensorElementType + std::fmt::Debug + Clone + 'static,

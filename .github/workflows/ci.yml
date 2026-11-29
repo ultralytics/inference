@@ -20,15 +20,15 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   # Incremental compilation adds overhead and never hits on cold CI runners.
   CARGO_INCREMENTAL: "0"
-  # Coverage needs nightly. Pinned to a known-good one to dodge latest-nightly rustc
-  # ICEs; bump forward periodically.
-  NIGHTLY: nightly-2026-07-13
 
 jobs:
-  # Cross-platform tests (default features only - no video/ffmpeg required)
+  # Cross-platform clippy and tests on feature sets without video (no FFmpeg required)
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +69,9 @@ jobs:
         if: matrix.os != 'macos-latest'
         run: cargo clippy --all-targets --no-default-features --features annotate,track -- -D warnings
 
+      # The coverage job runs these tests on Linux with more features.
       - name: Tests (annotate + track features)
-        if: matrix.os != 'macos-latest'
+        if: matrix.os != 'macos-latest' && matrix.os != 'ubuntu-latest'
         run: cargo test --no-default-features --features annotate,track
 
       - name: Clippy (annotate + cuda + tensorrt)
@@ -93,25 +94,41 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --all-targets --no-default-features --features annotate,openvino -- -D warnings
 
-      # The native IR tests need no download and skip the model run without an OpenVINO runtime.
-      - name: Clippy and tests (annotate + openvino-native)
+      # The coverage job runs the native IR tests.
+      - name: Clippy (annotate + openvino-native)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          cargo clippy --all-targets --no-default-features --features annotate,openvino-native -- -D warnings
-          cargo test --no-default-features --features annotate,openvino-native
+        run: cargo clippy --all-targets --no-default-features --features annotate,openvino-native -- -D warnings
 
       # CoreML is macOS-only — covers issue #148 (GatherElements warmup) and graph_input_cast_0 fix
       - name: Clippy (coreml + annotate)
         if: matrix.os == 'macos-latest'
         run: cargo clippy --all-targets --no-default-features --features "coreml,annotate" -- -D warnings
 
-      - name: Tests (coreml + annotate)
+      - name: Install cargo-llvm-cov (macOS)
         if: matrix.os == 'macos-latest'
-        run: cargo test --no-default-features --features "coreml,annotate"
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
-      - name: Integration tests (CoreML regression, including ignored)
+      # CoreML code only builds here, so these tests report coverage too.
+      - name: Tests (coreml + annotate, including the CoreML regression test)
         if: matrix.os == 'macos-latest'
-        run: cargo test --no-default-features --features "coreml,annotate" --test integration_test test_coreml_model_loads_and_warms_up -- --ignored --exact
+        run: |
+          cargo llvm-cov --no-report --no-default-features --features coreml,annotate
+          cargo llvm-cov --no-report --no-default-features --features coreml,annotate --test integration_test -- test_coreml_model_loads_and_warms_up --ignored --exact
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
+
+      - name: Upload coverage to Codecov (macOS)
+        if: matrix.os == 'macos-latest'
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./lcov.info
+          disable_search: true
+          fail_ci_if_error: false
+          plugins: noop
+          flags: macos_coverage
+          use_oidc: true
 
   # GPU tests on the self-hosted NVIDIA runner. Hosted runners have no GPU, so the CUDA
   # execution provider and the `cuda-preprocess` kernel are only built and run here.
@@ -152,11 +169,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # llvm-cov needs nightly.
-      - name: Set up Rust nightly
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.NIGHTLY }}
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -178,10 +192,18 @@ jobs:
       # One run covers the src/cuda_inference.rs kernel tests, which need a real
       # device, and the GPU inference tests, which are #[ignore]d so that hosted
       # runners skip them. Only the thin CLI entry point is left out.
+      # ONNX Runtime loads its CUDA and TensorRT providers from the test binary's folder.
+      # Since Cargo 1.100 that is build/<package>/<hash>/out/, where ort-sys does not
+      # link them, so the first run only builds and lists the tests and the links are
+      # added before the real run.
       - name: Coverage (annotate + cuda-preprocess, including ignored)
         run: |
-          cargo +${{ env.NIGHTLY }} llvm-cov --no-default-features --features annotate,cuda-preprocess \
-            --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs' -- --include-ignored
+          cargo llvm-cov --no-report --no-default-features --features annotate,cuda-preprocess -- --list
+          for dir in target/llvm-cov-target/debug/build/ultralytics-inference/*/out; do
+            ln -sf "$PWD"/target/llvm-cov-target/debug/libonnxruntime_providers_* "$dir"/
+          done
+          cargo llvm-cov --no-report --no-default-features --features annotate,cuda-preprocess -- --include-ignored
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
 
       - name: Upload coverage to Codecov
         continue-on-error: true
@@ -271,10 +293,12 @@ jobs:
       - name: Ensure toolchain
         run: rustup show
 
+      # The test profile builds dependencies unoptimized, which links the same FFmpeg
+      # build several times faster than the dev profile's opt-level 3.
       - name: Build (annotate + video features)
         run: |
           export RUSTFLAGS="-C link-arg=$(clang --print-file-name=libclang_rt.osx.a)"
-          cargo build --features "annotate,video,visualize" --bin ultralytics-inference
+          cargo build --profile test --features "annotate,video,visualize" --bin ultralytics-inference
 
   # Windows FFmpeg 8 and 9 video build test
   build-windows-video:
@@ -326,8 +350,10 @@ jobs:
       - name: Ensure toolchain
         run: rustup show
 
+      # The test profile builds dependencies unoptimized, which links the same FFmpeg
+      # build several times faster than the dev profile's opt-level 3.
       - name: Build (annotate + video features)
-        run: cargo build --features annotate,video
+        run: cargo build --profile test --features annotate,video
 
   # Browser/WebAssembly build: guards that the core library stays wasm-compatible
   # and that the WebGPU (ort-web) bindings + npm wrapper build end to end.
@@ -363,7 +389,7 @@ jobs:
       - name: Install wasm-pack
         uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack@0.15.0
+          tool: wasm-pack
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -392,11 +418,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.NIGHTLY }}
+        uses: dtolnay/rust-toolchain@stable
 
-      # Nightly toolchain version in rustc -V already gives this job a unique cache key
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -414,7 +437,7 @@ jobs:
         # Exclude code that host-side unit tests cannot exercise: the minifb viewer
         # window (GUI), the thin CLI entry point, and the wasm32-only web crate. The
         # CUDA kernel is reported by the GPU job instead.
-        run: cargo llvm-cov --features annotate,video,visualize,track --workspace --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
+        run: cargo llvm-cov --features annotate,video,visualize,track,openvino-native --workspace --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
 
       - name: Upload coverage to Codecov
         continue-on-error: true

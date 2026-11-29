@@ -222,7 +222,6 @@ type RgbScaler = (
 /// scaler. `scaler` caches the context and its output frame and is rebuilt when the frame's
 /// format or size changes, so pass a persistent `Option` to reuse them across frames.
 #[cfg(feature = "video")]
-#[cfg_attr(coverage_nightly, coverage(off))]
 fn frame_to_rgb_image(
     scaler: &mut Option<RgbScaler>,
     decoded: &ffmpeg::util::frame::video::Video,
@@ -293,7 +292,6 @@ struct BilinearVideoDecoder {
 #[cfg(feature = "video")]
 impl BilinearVideoDecoder {
     /// Open `path` with `FFmpeg` and set up the decoder and bilinear `RGB24` scaler.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn new(path: &Path) -> Result<Self> {
         ffmpeg::init().map_err(|e| InferenceError::VideoError(format!("FFmpeg init: {e}")))?;
 
@@ -345,7 +343,6 @@ impl BilinearVideoDecoder {
     }
 
     /// Decode the next frame as an RGB24 `DynamicImage`.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn decode_next(&mut self) -> Option<Result<DynamicImage>> {
         let mut decoded = ffmpeg::util::frame::video::Video::empty();
 
@@ -554,7 +551,6 @@ impl SourceIterator {
     ///
     /// Failures are returned; the caller records them once via `webcam_init_failed`.
     #[cfg(feature = "video")]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     #[allow(unsafe_code)]
     fn open_webcam(&mut self, idx: u32) -> Result<()> {
         ffmpeg::init().ok();
@@ -667,7 +663,6 @@ impl SourceIterator {
 
     /// Get the next video frame.
     #[cfg(feature = "video")]
-    #[cfg_attr(coverage_nightly, coverage(off))]
     #[allow(unsafe_code, clippy::too_many_lines)]
     fn next_video_frame(&mut self) -> Option<Result<(DynamicImage, SourceMeta)>> {
         // Handle Webcam separately using native ffmpeg. Copy the index out so the source
