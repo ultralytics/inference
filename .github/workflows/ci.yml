@@ -415,16 +415,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # ffmpeg and v4l2loopback give the webcam test a real camera below.
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang ffmpeg v4l2loopback-dkms
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev clang
 
       # A virtual camera at /dev/video0 that plays a 640x480 test pattern until the job ends.
+      # Building the module takes about 40 s, so it runs while Rust compiles.
       - name: Start a camera
         run: |
-          sudo modprobe v4l2loopback video_nr=0 exclusive_caps=1
-          sudo chmod a+rw /dev/video0
-          nohup ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc=size=640x480:rate=30 -pix_fmt yuyv422 -f v4l2 /dev/video0 > /dev/null 2>&1 &
+          nohup sh -c 'sudo apt-get install -y ffmpeg v4l2loopback-dkms &&
+            sudo modprobe v4l2loopback video_nr=0 exclusive_caps=1 &&
+            sudo chmod a+rw /dev/video0 &&
+            exec ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc=size=640x480:rate=30 -pix_fmt yuyv422 -f v4l2 /dev/video0' > "$RUNNER_TEMP/camera.log" 2>&1 &
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -465,6 +466,7 @@ jobs:
       - name: Coverage
         run: |
           cargo llvm-cov --no-report --features annotate,video,visualize,track,openvino-native --workspace
+          timeout 120 sh -c 'until pgrep -x ffmpeg > /dev/null; do sleep 1; done' || { cat "$RUNNER_TEMP/camera.log"; exit 1; }
           cargo llvm-cov --no-report --features annotate,video,visualize,track,openvino-native --workspace --test integration_test -- --ignored --exact test_openvino_model_predicts test_openvino_dynamic_depth_model_predicts test_webcam_source_reads_frames
           cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
 
