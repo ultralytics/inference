@@ -472,8 +472,14 @@ jobs:
         run: |
           cargo llvm-cov --no-report --features annotate,video,visualize,track,openvino-native --workspace
           tests="test_openvino_model_predicts test_openvino_dynamic_depth_model_predicts"
-          timeout 120 sh -c 'until pgrep -x ffmpeg > /dev/null || [ -e "$RUNNER_TEMP/camera.failed" ]; do sleep 1; done' || true
-          if pgrep -x ffmpeg > /dev/null; then
+          # v4l2loopback reports a format once ffmpeg has started streaming to it.
+          fmt=/sys/devices/virtual/video4linux/video0/format
+          for _ in $(seq 120); do
+            if { pgrep -x ffmpeg > /dev/null && grep -qs . "$fmt"; } || [ -e "$RUNNER_TEMP/camera.failed" ]; then break; fi
+            sleep 1
+          done
+          if pgrep -x ffmpeg > /dev/null && grep -qs . "$fmt"; then
+            echo "Camera: $(cat "$fmt")"
             tests="$tests test_webcam_source_reads_frames"
           else
             echo "::warning::The virtual camera did not start, so the webcam test was skipped"
