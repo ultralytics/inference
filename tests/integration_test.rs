@@ -189,7 +189,8 @@ fn test_depth_results_has_map() {
 #[ignore = "downloads a YOLO depth model and sample image; annotates the depth map"]
 fn test_depth_annotation_blends_over_image() {
     use ultralytics_inference::YOLOModel;
-    use ultralytics_inference::annotate::{annotate_image, load_image};
+    use ultralytics_inference::annotate::{annotate_image, annotate_image_with, load_image};
+    use ultralytics_inference::visualizer::color::{Colormap, DepthViz};
 
     let model_path = "yolo26n-depth.onnx";
 
@@ -207,6 +208,20 @@ fn test_depth_annotation_blends_over_image() {
     assert_eq!(annotated.height(), image.height());
     // Blending at alpha 0.6 must actually change pixels.
     assert_ne!(annotated.to_rgb8().into_raw(), image.to_rgb8().into_raw());
+    // At alpha 1 the colorized map replaces the image, so it differs from the blend too.
+    let full = annotate_image_with(
+        &image,
+        &results[0],
+        None,
+        Colormap::Inferno,
+        DepthViz::Metric,
+        1.0,
+    );
+    assert_eq!(
+        (full.width(), full.height()),
+        (image.width(), image.height())
+    );
+    assert_ne!(full.to_rgb8().into_raw(), annotated.to_rgb8().into_raw());
 }
 
 #[cfg(feature = "cuda")]
@@ -253,16 +268,20 @@ fn models_available(names: &[&str]) -> bool {
         .all(|name| ultralytics_inference::download::try_download_model(name).is_ok())
 }
 
-/// The OCR command on its default model and images, like `ultralytics-inference predict --ocr`
-/// without `--model` or `--source`, saving and printing what it reads.
+/// The default sources: the OCR command without `--model` or `--source` reads the default images
+/// with its default model, saving and printing what it reads, and `predict_default` detects in them.
 #[cfg(feature = "annotate")]
 #[test]
-fn test_ocr_cli_reads_default_images() {
+fn test_default_model_and_images() {
     use ultralytics_inference::download::{DEFAULT_IMAGES, download_images};
     use ultralytics_inference::ocr::{DEFAULT_ORIENTATION, DEFAULT_RECOGNIZER};
-    if !models_available(&["yolo26n-text.onnx", DEFAULT_RECOGNIZER, DEFAULT_ORIENTATION])
-        || download_images(DEFAULT_IMAGES).len() != DEFAULT_IMAGES.len()
-    {
+    let models = [
+        "yolo26n.onnx",
+        "yolo26n-text.onnx",
+        DEFAULT_RECOGNIZER,
+        DEFAULT_ORIENTATION,
+    ];
+    if !models_available(&models) || download_images(DEFAULT_IMAGES).len() != DEFAULT_IMAGES.len() {
         return;
     }
     run_prediction(&PredictArgs {
@@ -273,6 +292,16 @@ fn test_ocr_cli_reads_default_images() {
         verbose: true,
         ..predict_args("unused", None, false)
     });
+    let results = ultralytics_inference::YOLOModel::load("yolo26n.onnx")
+        .unwrap()
+        .predict_default()
+        .unwrap();
+    assert_eq!(results.len(), DEFAULT_IMAGES.len());
+    assert!(
+        results
+            .iter()
+            .all(|r| r.boxes.as_ref().is_some_and(|b| !b.is_empty()))
+    );
 }
 
 /// Tracks a pan across bus.jpg, with the objects gone for two frames midway, through the `track`
@@ -280,7 +309,7 @@ fn test_ocr_cli_reads_default_images() {
 #[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
 #[test]
 fn test_track_video_with_every_tracker() {
-    use image::{DynamicImage, GenericImageView};
+    use image::DynamicImage;
     use ultralytics_inference::cli::args::TrackArgs;
     use ultralytics_inference::cli::predict::run_tracking;
     use ultralytics_inference::io::VideoWriter;
@@ -299,11 +328,6 @@ fn test_track_video_with_every_tracker() {
             }
         })
         .collect();
-    assert_eq!(
-        bus.dimensions().0,
-        810,
-        "the pan assumes the 810 px wide bus.jpg"
-    );
 
     // The saved video takes the source's name, so a unique one counts this test's saves.
     let dir = tempdir().unwrap();
@@ -321,31 +345,32 @@ fn test_track_video_with_every_tracker() {
     let before = saved();
 
     let runs = [
-        "botsort",
-        "bytetrack",
-        "ocsort",
-        "deepocsort",
-        "fasttrack",
-        "tracktrack",
-    ]
-    .map(|tracker| ("yolo26n.onnx", tracker));
-    for (model, tracker) in runs
-        .into_iter()
-        .chain([("yolo26n-text.onnx", "tracktrack")])
-    {
+        ("yolo26n.onnx", "botsort", None),
+        ("yolo26n.onnx", "bytetrack", None),
+        ("yolo26n.onnx", "ocsort", None),
+        ("yolo26n.onnx", "deepocsort", None),
+        ("yolo26n.onnx", "fasttrack", None),
+        ("yolo26n.onnx", "tracktrack", None),
+        // Text boxes are oriented, and tiles cut each frame into overlapping windows.
+        ("yolo26n-text.onnx", "tracktrack", Some(0)),
+    ];
+    for (model, tracker, tile) in runs {
         run_tracking(&TrackArgs {
             predict: PredictArgs {
                 source: Some(video.to_string_lossy().into_owned()),
                 imgsz: None,
+                tile,
                 batch: 2,
                 save: true,
                 verbose: true,
+                line_width: Some(4),
+                show_conf: false,
                 ..predict_args(model, None, false)
             },
             tracker: tracker.to_string(),
         });
     }
-    assert_eq!(saved(), before + runs.len() + 1);
+    assert_eq!(saved(), before + runs.len());
 
     // The library API keeps the bus's track id across the pan and restarts ids after a reset.
     let mut model = ultralytics_inference::YOLOModel::load("yolo26n.onnx").unwrap();

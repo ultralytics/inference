@@ -192,6 +192,7 @@ jobs:
       # One run covers the src/cuda_inference.rs kernel tests, which need a real
       # device, and the GPU inference tests, which are #[ignore]d so that hosted
       # runners skip them. Only the thin CLI entry point is left out.
+      # Workaround for https://github.com/pykeio/ort/issues/682
       # ONNX Runtime loads its CUDA and TensorRT providers from the test binary's folder.
       # Since Cargo 1.100 that is build/<package>/<hash>/out/, where ort-sys does not
       # link them, so the first run only builds and lists the tests and the links are
