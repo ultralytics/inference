@@ -29,6 +29,13 @@ The `--ignore-filename-regex` matches CI: it drops code that host-side unit test
 (the GUI viewer window, the thin CLI entry point, and the wasm32-only web crate)
 so the reported percentage reflects testable code.
 
+CI also runs ignored tests that need a runtime or hardware it sets up. The OpenVINO tests need an OpenVINO runtime
+(CI uses the pip one, see `docs/OPENVINO.md`) and export folders: `test_openvino_model_predicts` reads
+`yolo export model=yolo26n.pt format=openvino` from `OPENVINO_TEST_MODEL`, and
+`test_openvino_dynamic_depth_model_predicts` reads `yolo export model=yolo26n-depth.pt format=openvino dynamic=True`
+from `OPENVINO_TEST_DEPTH_MODEL`. `test_webcam_source_reads_frames` needs a 640x480 camera at `/dev/video0`; CI loads
+`v4l2loopback` and feeds it `ffmpeg`'s `testsrc`, and skips the test with a warning when the runner cannot provide the camera. Run them with `-- --ignored --exact <name>`.
+
 ## ✨ Contributing
 
 We love contributions! If you find an issue or have an idea for improving the tests, please open an issue or submit a pull
