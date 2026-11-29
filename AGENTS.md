@@ -57,7 +57,7 @@ cd web && npm ci && npm run build
 cargo run -- predict
 ```
 
-- CI matrix (`ci.yml`): `test` on ubuntu/macos/windows (ubuntu also lints and tests `annotate,cuda,tensorrt` and `annotate,openvino-native`, and lints `annotate,openvino` and `annotate,cuda-preprocess`); `cuda` on the self-hosted GPU runner (same-repo PRs only; runs `annotate,cuda-preprocess` coverage with `--include-ignored`); `test-video` in FFmpeg 7.1/8.0/9.0 Linux containers (`--features annotate,video`); video builds on macOS (Homebrew FFmpeg 9) and Windows (FFmpeg 8.1/9.0); `wasm`; `coverage` (nightly) uploads to Codecov.
+- CI matrix (`ci.yml`): `test` on ubuntu/macos/windows (ubuntu lints `annotate,track` and leaves its tests to `coverage`, lints and tests `annotate,cuda,tensorrt`, and lints `annotate,openvino`, `annotate,openvino-native` and `annotate,cuda-preprocess`; macOS uploads its CoreML test coverage); `cuda` on the self-hosted GPU runner (same-repo PRs only; runs `annotate,cuda-preprocess` coverage with `--include-ignored`); `test-video` in FFmpeg 7.1/8.0/9.0 Linux containers (`--features annotate,video`); video builds on macOS (Homebrew FFmpeg 9) and Windows (FFmpeg 8.1/9.0); `wasm`; `coverage` (nightly, adds `openvino-native`) uploads to Codecov; `.github/codecov.yml` carries every flag forward so commits that skip a job keep its coverage.
 - First native build downloads ONNX Runtime binaries (ort `download-binaries` feature), so builds need network once.
 
 ## Architecture

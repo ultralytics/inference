@@ -29,6 +29,9 @@ jobs:
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +72,9 @@ jobs:
         if: matrix.os != 'macos-latest'
         run: cargo clippy --all-targets --no-default-features --features annotate,track -- -D warnings
 
+      # The coverage job runs these tests on Linux with more features.
       - name: Tests (annotate + track features)
-        if: matrix.os != 'macos-latest'
+        if: matrix.os != 'macos-latest' && matrix.os != 'ubuntu-latest'
         run: cargo test --no-default-features --features annotate,track
 
       - name: Clippy (annotate + cuda + tensorrt)
@@ -93,25 +97,43 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --all-targets --no-default-features --features annotate,openvino -- -D warnings
 
-      # The native IR tests need no download and skip the model run without an OpenVINO runtime.
-      - name: Clippy and tests (annotate + openvino-native)
+      # The coverage job runs the native IR tests.
+      - name: Clippy (annotate + openvino-native)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          cargo clippy --all-targets --no-default-features --features annotate,openvino-native -- -D warnings
-          cargo test --no-default-features --features annotate,openvino-native
+        run: cargo clippy --all-targets --no-default-features --features annotate,openvino-native -- -D warnings
 
       # CoreML is macOS-only — covers issue #148 (GatherElements warmup) and graph_input_cast_0 fix
       - name: Clippy (coreml + annotate)
         if: matrix.os == 'macos-latest'
         run: cargo clippy --all-targets --no-default-features --features "coreml,annotate" -- -D warnings
 
-      - name: Tests (coreml + annotate)
+      - name: Install cargo-llvm-cov (macOS)
         if: matrix.os == 'macos-latest'
-        run: cargo test --no-default-features --features "coreml,annotate"
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
-      - name: Integration tests (CoreML regression, including ignored)
+      # CoreML code only builds here, so these tests report coverage too, on the coverage
+      # nightly so that their lines merge with the other uploads.
+      - name: Tests (coreml + annotate, including the CoreML regression test)
         if: matrix.os == 'macos-latest'
-        run: cargo test --no-default-features --features "coreml,annotate" --test integration_test test_coreml_model_loads_and_warms_up -- --ignored --exact
+        run: |
+          rustup toolchain install ${{ env.NIGHTLY }} --profile minimal --component llvm-tools-preview
+          cargo +${{ env.NIGHTLY }} llvm-cov --no-report --no-default-features --features coreml,annotate
+          cargo +${{ env.NIGHTLY }} llvm-cov --no-report --no-default-features --features coreml,annotate --test integration_test -- test_coreml_model_loads_and_warms_up --ignored --exact
+          cargo +${{ env.NIGHTLY }} llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'src/main\.rs'
+
+      - name: Upload coverage to Codecov (macOS)
+        if: matrix.os == 'macos-latest'
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./lcov.info
+          disable_search: true
+          fail_ci_if_error: false
+          plugins: noop
+          flags: macos_coverage
+          use_oidc: true
 
   # GPU tests on the self-hosted NVIDIA runner. Hosted runners have no GPU, so the CUDA
   # execution provider and the `cuda-preprocess` kernel are only built and run here.
@@ -271,10 +293,12 @@ jobs:
       - name: Ensure toolchain
         run: rustup show
 
+      # The test profile builds dependencies unoptimized, which links the same FFmpeg
+      # build several times faster than the dev profile's opt-level 3.
       - name: Build (annotate + video features)
         run: |
           export RUSTFLAGS="-C link-arg=$(clang --print-file-name=libclang_rt.osx.a)"
-          cargo build --features "annotate,video,visualize" --bin ultralytics-inference
+          cargo build --profile test --features "annotate,video,visualize" --bin ultralytics-inference
 
   # Windows FFmpeg 8 and 9 video build test
   build-windows-video:
@@ -326,8 +350,10 @@ jobs:
       - name: Ensure toolchain
         run: rustup show
 
+      # The test profile builds dependencies unoptimized, which links the same FFmpeg
+      # build several times faster than the dev profile's opt-level 3.
       - name: Build (annotate + video features)
-        run: cargo build --features annotate,video
+        run: cargo build --profile test --features annotate,video
 
   # Browser/WebAssembly build: guards that the core library stays wasm-compatible
   # and that the WebGPU (ort-web) bindings + npm wrapper build end to end.
@@ -414,7 +440,7 @@ jobs:
         # Exclude code that host-side unit tests cannot exercise: the minifb viewer
         # window (GUI), the thin CLI entry point, and the wasm32-only web crate. The
         # CUDA kernel is reported by the GPU job instead.
-        run: cargo llvm-cov --features annotate,video,visualize,track --workspace --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
+        run: cargo llvm-cov --features annotate,video,visualize,track,openvino-native --workspace --lcov --output-path lcov.info --ignore-filename-regex '(src/visualizer/viewer\.rs|src/main\.rs|crates/web/)'
 
       - name: Upload coverage to Codecov
         continue-on-error: true
