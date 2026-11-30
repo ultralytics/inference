@@ -68,7 +68,7 @@ fn nms(data: &Array2<f32>, idx: &[usize], rotated: bool, c: &InferenceConfig) ->
 ///
 /// A box touching an interior window edge is a cut fragment when another window sees it clear of
 /// its own interior edges. Fragments are dropped before NMS and restored afterwards when no kept
-/// box covers more than half of them. Returns the kept row indices, best first.
+/// box of their class covers more than half of them. Returns the kept row indices, best first.
 fn merge_rows(
     data: &Array2<f32>,
     wins: &[Window],
@@ -116,16 +116,18 @@ fn merge_rows(
         return keep;
     }
     let area = |e: [f32; 4]| (e[2] - e[0]).max(0.0) * (e[3] - e[1]).max(0.0);
+    let cls = if rotated { 6 } else { 5 };
     let uncovered = |&i: &usize| {
         let a = ext[i];
         !keep.iter().any(|&k| {
             let b = ext[k];
-            area([
-                a[0].max(b[0]),
-                a[1].max(b[1]),
-                a[2].min(b[2]),
-                a[3].min(b[3]),
-            ]) > area(a) / 2.0
+            data[[k, cls]] == data[[i, cls]]
+                && area([
+                    a[0].max(b[0]),
+                    a[1].max(b[1]),
+                    a[2].min(b[2]),
+                    a[3].min(b[3]),
+                ]) > area(a) / 2.0
         })
     };
     let restored: Vec<usize> = lone.into_iter().filter(uncovered).collect();
@@ -398,6 +400,25 @@ mod tests {
             depth.row(2).to_vec(),
             [1.0, 1.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0]
         );
+    }
+
+    #[test]
+    fn test_merge_rows_restores_a_fragment_covered_only_by_another_class() {
+        // Row 0 is class 1 cut by the first window's right edge (x = 100); the second window sees
+        // a class 0 box over the same area. Different classes never suppress each other.
+        let windows = [[0, 0, 100, 100], [50, 0, 150, 100]];
+        let mut data = arr2(&[
+            [60.0, 10.0, 100.0, 50.0, 0.8, 1.0],
+            [58.0, 5.0, 102.0, 55.0, 0.9, 0.0],
+        ]);
+        let wins = [windows[0], windows[1]];
+        let config = InferenceConfig::default();
+        let keep = merge_rows(&data, &wins, &windows, (100, 150), false, &config);
+        assert_eq!(keep, [1, 0]);
+        // The same class covers the fragment, so it stays dropped.
+        data[[1, 5]] = 1.0;
+        let keep = merge_rows(&data, &wins, &windows, (100, 150), false, &config);
+        assert_eq!(keep, [1]);
     }
 
     #[test]
