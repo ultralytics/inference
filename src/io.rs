@@ -160,6 +160,17 @@ impl VideoWriter {
                 InferenceError::VideoError("FFmpeg build has no H.264 encoder".to_string())
             })?;
 
+        // H.264 4:2:0 needs even dimensions, so odd frames are scaled up by one pixel, and a
+        // stream that reports no frame rate falls back to 30.
+        let (enc_width, enc_height) = (
+            frame_width + frame_width % 2,
+            frame_height + frame_height % 2,
+        );
+        let fps = if fps.is_finite() && fps > 0.0 {
+            fps
+        } else {
+            30.0
+        };
         // Rational frame rate so fractional rates such as 29.97 stay exact.
         let frame_rate = ffmpeg::Rational::from(f64::from(fps));
         let encoder_time_base = frame_rate.invert();
@@ -171,8 +182,8 @@ impl VideoWriter {
                 InferenceError::VideoError(format!("Failed to create video encoder: {e}"))
             })?;
 
-        encoder.set_width(frame_width);
-        encoder.set_height(frame_height);
+        encoder.set_width(enc_width);
+        encoder.set_height(enc_height);
         encoder.set_format(ffmpeg::format::Pixel::YUV420P);
         encoder.set_time_base(encoder_time_base);
         encoder.set_frame_rate(Some(frame_rate));
@@ -211,8 +222,8 @@ impl VideoWriter {
             frame_width,
             frame_height,
             ffmpeg::format::Pixel::YUV420P,
-            frame_width,
-            frame_height,
+            enc_width,
+            enc_height,
             ffmpeg::software::scaling::flag::Flags::BILINEAR,
         )
         .map_err(|e| InferenceError::VideoError(format!("Scaler init: {e}")))?;
@@ -750,6 +761,21 @@ mod tests {
 
         assert!(path.exists());
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
+    fn test_video_writer_accepts_odd_sizes_and_unknown_fps() {
+        let tmp = tempfile::tempdir().unwrap();
+        for fps in [0.0, f32::NAN] {
+            let path = tmp.path().join("odd.mp4");
+            let mut writer = VideoWriter::new(&path, 33, 31, fps).unwrap();
+            writer
+                .write_frame(&image::DynamicImage::new_rgb8(33, 31))
+                .unwrap();
+            writer.finish().unwrap();
+            assert!(std::fs::metadata(&path).unwrap().len() > 0);
+        }
     }
 
     #[cfg(feature = "video")]
