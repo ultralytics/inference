@@ -1403,6 +1403,9 @@ fn decode_end2end(
 ) -> Array2<f32> {
     let mut flat: Vec<f32> = Vec::with_capacity(cap * 6);
     for i in 0..num_preds {
+        if flat.len() >= cap * 6 {
+            break;
+        }
         let base = i * feats;
         let conf = output[base + 4];
         if conf.is_nan() || conf <= config.confidence_threshold {
@@ -1429,9 +1432,6 @@ fn decode_end2end(
         let [x1, y1, x2, y2] = scale_and_clip_box(&corners, preprocess);
         flat.extend_from_slice(&[x1, y1, x2, y2, conf, cls as f32]);
         on_kept(base, conf, cls);
-        if flat.len() >= cap * 6 {
-            break;
-        }
     }
     Array2::from_shape_vec((flat.len() / 6, 6), flat).expect("flat length matches (n, 6)")
 }
@@ -2824,6 +2824,17 @@ mod tests {
             scale: (1.0, 1.0),
             padding: (0.0, 0.0),
         }
+    }
+
+    #[test]
+    fn test_decode_end2end_honors_the_cap() {
+        let out = [
+            0.0, 0.0, 10.0, 10.0, 0.9, 0.0, 0.0, 0.0, 10.0, 10.0, 0.8, 0.0,
+        ];
+        let pre = unit_preprocess((480, 640));
+        let config = InferenceConfig::default();
+        let kept = |cap| decode_end2end(&out, 2, 6, &pre, &config, cap, None, |_, _, _| {}).nrows();
+        assert_eq!((kept(0), kept(1), kept(2)), (0, 1, 2));
     }
 
     #[test]
