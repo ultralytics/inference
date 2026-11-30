@@ -185,19 +185,19 @@ GitHub release assets send no `Access-Control-Allow-Origin`, so a browser cannot
 `predict()` and `track()` resolve to a `Results` object whose field names match the
 Rust/Ultralytics `Results` API one-to-one, with `id` set by `track()`:
 
-| Field              | Type                                                                 | Tasks                 |
-| ------------------ | -------------------------------------------------------------------- | --------------------- |
-| `task`             | `string`                                                             | all                   |
-| `width` / `height` | `number`                                                             | all                   |
-| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                  | detect, segment, pose |
-| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`               | obb                   |
-| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                | pose                  |
-| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color } \| null` | classify              |
-| `masks`            | `Uint8Array` (RGBA overlay, `width*height*4`)                        | segment, semantic     |
-| `semantic_mask`    | `Uint16Array` (class id per pixel, `width*height`)                   | semantic              |
-| `depth`            | `Uint8Array` (opaque colorized depth map, `width*height*4`)          | depth                 |
-| `depth_range`      | `[min, max]` in meters                                               | depth                 |
-| `speed`            | `{ preprocess, inference, postprocess }` ms                          | all                   |
+| Field              | Type                                                                   | Tasks                 |
+| ------------------ | ---------------------------------------------------------------------- | --------------------- |
+| `task`             | `string`                                                               | all                   |
+| `width` / `height` | `number`                                                               | all                   |
+| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                    | detect, segment, pose |
+| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`                 | obb                   |
+| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                  | pose                  |
+| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color }` or absent | classify              |
+| `masks`            | `Uint8Array` (RGBA overlay, `width*height*4`)                          | segment, semantic     |
+| `semantic_mask`    | `Uint16Array` (class id per pixel, `width*height`)                     | semantic              |
+| `depth`            | `Uint8Array` (opaque colorized depth map, `width*height*4`)            | depth                 |
+| `depth_range`      | `[min, max]` in meters                                                 | depth                 |
+| `speed`            | `{ preprocess, inference, postprocess }` ms                            | all                   |
 
 `model.names` is the class id to name map (like `model.names` in Python). Every
 detection carries its class `color` (the model's `colors` metadata entry, else the

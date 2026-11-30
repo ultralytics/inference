@@ -174,19 +174,19 @@ GitHub release 资源不会返回 `Access-Control-Allow-Origin`，因此浏览�
 
 `predict()` 和 `track()` 返回的 `Results` 对象，其字段名与 Rust/Ultralytics 的 `Results` API 一一对应，`id` 由 `track()` 设置：
 
-| 字段               | 类型                                                                 | 任务                  |
-| ------------------ | -------------------------------------------------------------------- | --------------------- |
-| `task`             | `string`                                                             | 全部                  |
-| `width` / `height` | `number`                                                             | 全部                  |
-| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                  | detect、segment、pose |
-| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`               | obb                   |
-| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                | pose                  |
-| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color } \| null` | classify              |
-| `masks`            | `Uint8Array`（RGBA 叠加层，`width*height*4`）                        | segment、semantic     |
-| `semantic_mask`    | `Uint16Array`（每像素的类别 id，`width*height`）                     | semantic              |
-| `depth`            | `Uint8Array`（不透明的彩色深度图，`width*height*4`）                 | depth                 |
-| `depth_range`      | `[min, max]`，单位为米                                               | depth                 |
-| `speed`            | `{ preprocess, inference, postprocess }`，单位 ms                    | 全部                  |
+| 字段               | 类型                                                                   | 任务                  |
+| ------------------ | ---------------------------------------------------------------------- | --------------------- |
+| `task`             | `string`                                                               | 全部                  |
+| `width` / `height` | `number`                                                               | 全部                  |
+| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                    | detect、segment、pose |
+| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`                 | obb                   |
+| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                  | pose                  |
+| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color }` or absent | classify              |
+| `masks`            | `Uint8Array`（RGBA 叠加层，`width*height*4`）                          | segment、semantic     |
+| `semantic_mask`    | `Uint16Array`（每像素的类别 id，`width*height`）                       | semantic              |
+| `depth`            | `Uint8Array`（不透明的彩色深度图，`width*height*4`）                   | depth                 |
+| `depth_range`      | `[min, max]`，单位为米                                                 | depth                 |
+| `speed`            | `{ preprocess, inference, postprocess }`，单位 ms                      | 全部                  |
 
 `model.names` 是类别 id 到名称的映射（相当于 Python 中的 `model.names`）。每个检测结果都带有
 其类别的 `color`（模型 `colors` 元数据中的颜色，否则为 Ultralytics 调色板颜色），`annotate()` 绘制 `masks`

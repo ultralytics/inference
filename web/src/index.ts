@@ -105,7 +105,7 @@ export interface Results {
   boxes: Box[];
   obb: Obb[];
   keypoints: Keypoints[];
-  probs: Probs | null;
+  probs?: Probs;
   /** Segment/semantic masks as a translucent RGBA overlay (`width*height*4`), else empty. */
   masks: Uint8Array;
   /**

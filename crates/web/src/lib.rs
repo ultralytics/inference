@@ -304,7 +304,8 @@ fn make_config(
     if let Some(iou) = iou {
         config = config.with_iou(iou);
     }
-    if let Some(classes) = classes {
+    // An empty list keeps every class, as the CLI does.
+    if let Some(classes) = classes.filter(|c| !c.is_empty()) {
         config = config.with_classes(classes.into_iter().map(|c| c as usize).collect());
     }
     config
