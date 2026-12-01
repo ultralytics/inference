@@ -423,17 +423,10 @@ impl YOLOModel {
                     "DirectMLExecutionProvider",
                 )),
                 #[cfg(feature = "openvino")]
-                crate::Device::IntelCpu | crate::Device::IntelGpu | crate::Device::IntelNpu => {
-                    let device_type = match device {
-                        crate::Device::IntelGpu => "GPU",
-                        crate::Device::IntelNpu => "NPU",
-                        _ => "CPU",
-                    };
-                    eps.push((
-                        Self::build_openvino_ep(path, device_type),
-                        "OpenVINOExecutionProvider",
-                    ));
-                }
+                crate::Device::Xpu(_) | crate::Device::Npu => eps.push((
+                    Self::build_openvino_ep(path, &device.openvino_name().unwrap_or_default()),
+                    "OpenVINOExecutionProvider",
+                )),
                 #[cfg(feature = "xnnpack")]
                 crate::Device::Xnnpack => eps.push((
                     ort::ep::XNNPACK::default().build(),
@@ -1501,11 +1494,11 @@ impl YOLOModel {
             }
             #[cfg(feature = "openvino")]
             "OpenVINOExecutionProvider" | "OpenVINO" => {
-                let gpu = self.config.device == Some(crate::Device::IntelGpu);
-                Some(Self::build_openvino_ep(
-                    &path,
-                    if gpu { "GPU" } else { "CPU" },
-                ))
+                let device = match &self.config.device {
+                    Some(d @ crate::Device::Xpu(_)) => d.openvino_name().unwrap_or_default(),
+                    _ => "CPU".to_owned(),
+                };
+                Some(Self::build_openvino_ep(&path, &device))
             }
             _ => None,
         };

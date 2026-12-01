@@ -332,7 +332,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 | `--show-conf [<BOOL>]`   |      | 在框标签中显示置信度                                                                                                                                                                         | `true`                                                          |
 | `--show-boxes [<BOOL>]`  |      | 绘制框及其标签                                                                                                                                                                               | `true`                                                          |
 | `--line-width`           |      | 框线宽（像素），同时决定标签大小                                                                                                                                                             | 按图片尺寸                                                      |
-| `--device`               |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、intel:cpu、intel:gpu、intel:npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
+| `--device`               |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、xpu、npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
 | `--verbose [<BOOL>]`     |      | 显示详细输出                                                                                                                                                                                 | `true`                                                          |
 | `--classes`              |      | 按类别 ID 过滤，例如 `0`、`"0,1,2"` 或 `"[0, 1, 2]"`                                                                                                                                         | 所有类别                                                        |
 | `--tracker`              |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                                           | `tracktrack.yaml`                                               |
@@ -708,9 +708,9 @@ cargo build --release --features cuda-preprocess
 # Apple CoreML（macOS/iOS）
 cargo build --release --features coreml
 
-# Intel OpenVINO（使用 intel:cpu、intel:gpu 或 intel:npu 选择目标硬件）
+# Intel OpenVINO（xpu 为 Intel GPU，npu 为 Intel NPU；不设置时在 CPU 上运行 OpenVINO）
 cargo build --release --features openvino
-ultralytics-inference predict --source bus.jpg --device intel:gpu
+ultralytics-inference predict --source bus.jpg --device xpu
 
 # 原生 OpenVINO IR（.xml）模型，由 OpenVINO 运行时直接运行，不经过 ONNX Runtime
 cargo build --release --features openvino-native
@@ -733,13 +733,13 @@ ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 
 > CUDA 与 TensorRT 二进制基于 CUDA 13 构建，且未发布 CUDA 12 版本。若需在 CUDA 12 上运行，请自行编译 ONNX Runtime，并通过 `ORT_LIB_PATH` 链接该构建。
 
-> `openvino` 使用包含 OpenVINO provider 的预编译 ONNX Runtime（Linux x64 和 Windows x64）。该 provider 需要机器上已安装 OpenVINO 运行时，缺失时 `--device intel:*` 会停止并给出安装提示。
+> `openvino` 使用包含 OpenVINO provider 的预编译 ONNX Runtime（Linux x64 和 Windows x64）。该 provider 需要机器上已安装 OpenVINO 运行时，缺失时 `--device xpu` 或 `npu` 会停止并给出安装提示。
 
-**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `intel:cpu`、`intel:gpu` 和 `intel:npu` 上运行，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
+**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `cpu`、`xpu`（Intel GPU，第二块用 `xpu:1`）和 `npu` 上运行，即 Ultralytics 使用的 PyTorch 设备名，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32，可加 quantize=16、quantize=8、dynamic=True 或 batch=4
-ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device intel:gpu
+ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device xpu
 ```
 
 **可用 Features：**

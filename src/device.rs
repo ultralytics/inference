@@ -17,12 +17,11 @@ pub enum Device {
     /// `DirectML` (Direct Machine Learning) for Windows.
     /// The argument specifies the device index.
     DirectMl(usize),
-    /// Intel CPU via the `OpenVINO` execution provider (`intel:cpu`).
-    IntelCpu,
-    /// Intel GPU via the `OpenVINO` execution provider (`intel:gpu`).
-    IntelGpu,
-    /// Intel NPU via the `OpenVINO` execution provider (`intel:npu`).
-    IntelNpu,
+    /// Intel GPU through `OpenVINO` (`xpu`, the `PyTorch` name). The argument is the `OpenVINO`
+    /// GPU index, so `xpu:1` is `GPU.1`.
+    Xpu(usize),
+    /// Intel NPU through `OpenVINO` (`npu`).
+    Npu,
     /// XNNPACK (optimized floating-point neural network inference operators) for CPU.
     Xnnpack,
     /// `TensorRT` (NVIDIA `TensorRT`) for high-performance deep learning inference.
@@ -43,9 +42,8 @@ impl fmt::Display for Device {
             Self::Cuda(i) => write!(f, "cuda:{i}"),
             Self::CoreMl => write!(f, "coreml"),
             Self::DirectMl(i) => write!(f, "directml:{i}"),
-            Self::IntelCpu => write!(f, "intel:cpu"),
-            Self::IntelGpu => write!(f, "intel:gpu"),
-            Self::IntelNpu => write!(f, "intel:npu"),
+            Self::Xpu(i) => write!(f, "xpu:{i}"),
+            Self::Npu => write!(f, "npu"),
             Self::Xnnpack => write!(f, "xnnpack"),
             Self::TensorRt(i) => write!(f, "tensorrt:{i}"),
             Self::Rocm(i) => write!(f, "rocm:{i}"),
@@ -58,13 +56,22 @@ impl FromStr for Device {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let s = s.to_lowercase();
+        let mut s = s.to_lowercase();
+        // The older Ultralytics `intel:<type>` names map to the PyTorch names, as in Python.
+        if let Some(name) = s.strip_prefix("intel:") {
+            let new = name.replacen("gpu", "xpu", 1).replace('.', ":");
+            crate::warn!(
+                "'{s}' is deprecated and will be removed in the future. Use '{new}' instead."
+            );
+            s = new;
+        }
         let indexed = [
             ("cuda", Self::Cuda as fn(usize) -> Self),
             ("directml", Self::DirectMl),
             ("tensorrt", Self::TensorRt),
             ("rocm", Self::Rocm),
             ("migraphx", Self::MiGraphX),
+            ("xpu", Self::Xpu),
         ];
         for (prefix, device) in indexed {
             if let Some(rest) = s.strip_prefix(prefix) {
@@ -75,11 +82,23 @@ impl FromStr for Device {
             "cpu" => Ok(Self::Cpu),
             "coreml" => Ok(Self::CoreMl),
             "xnnpack" => Ok(Self::Xnnpack),
-            // Ultralytics OpenVINO naming: `intel:cpu`, `intel:gpu`, `intel:npu`.
-            "intel:cpu" => Ok(Self::IntelCpu),
-            "intel:gpu" => Ok(Self::IntelGpu),
-            "intel:npu" => Ok(Self::IntelNpu),
+            "npu" => Ok(Self::Npu),
             _ => Err(format!("Unknown device: {s}")),
+        }
+    }
+}
+
+impl Device {
+    /// The `OpenVINO` device name, like Ultralytics maps the `PyTorch` names: `cpu` to `CPU`,
+    /// `xpu` to `GPU` (`xpu:1` to `GPU.1`) and `npu` to `NPU`. `None` for other devices.
+    #[cfg(any(feature = "openvino", feature = "openvino-native"))]
+    pub(crate) fn openvino_name(&self) -> Option<String> {
+        match self {
+            Self::Cpu => Some("CPU".to_owned()),
+            Self::Xpu(0) => Some("GPU".to_owned()),
+            Self::Xpu(i) => Some(format!("GPU.{i}")),
+            Self::Npu => Some("NPU".to_owned()),
+            _ => None,
         }
     }
 }
@@ -114,10 +133,14 @@ mod tests {
         assert_eq!(Device::from_str("migraphx:1").unwrap(), Device::MiGraphX(1));
         assert_eq!(Device::from_str("directml").unwrap(), Device::DirectMl(0));
         assert_eq!(Device::from_str("directml:1").unwrap(), Device::DirectMl(1));
-        // OpenVINO uses the Ultralytics `intel:<type>` naming.
-        assert_eq!(Device::from_str("intel:cpu").unwrap(), Device::IntelCpu);
-        assert_eq!(Device::from_str("intel:gpu").unwrap(), Device::IntelGpu);
-        assert_eq!(Device::from_str("intel:npu").unwrap(), Device::IntelNpu);
+        // OpenVINO takes the PyTorch names, and the older `intel:<type>` names still parse.
+        assert_eq!(Device::from_str("xpu").unwrap(), Device::Xpu(0));
+        assert_eq!(Device::from_str("xpu:1").unwrap(), Device::Xpu(1));
+        assert_eq!(Device::from_str("npu").unwrap(), Device::Npu);
+        assert_eq!(Device::from_str("intel:cpu").unwrap(), Device::Cpu);
+        assert_eq!(Device::from_str("intel:gpu").unwrap(), Device::Xpu(0));
+        assert_eq!(Device::from_str("intel:gpu.1").unwrap(), Device::Xpu(1));
+        assert_eq!(Device::from_str("intel:npu").unwrap(), Device::Npu);
         assert!(Device::from_str("intel").is_err());
         assert!(Device::from_str("intel:tpu").is_err());
         assert!(Device::from_str("openvino").is_err());
@@ -154,9 +177,9 @@ mod tests {
             "tensorrt:2",
             "rocm:3",
             "migraphx:2",
-            "intel:cpu",
-            "intel:gpu",
-            "intel:npu",
+            "xpu:0",
+            "xpu:1",
+            "npu",
             "xnnpack",
         ] {
             assert_eq!(Device::from_str(s).unwrap().to_string(), s);

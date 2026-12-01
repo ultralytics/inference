@@ -20,7 +20,7 @@ Building needs no OpenVINO install. The runtime libraries are loaded when the fi
 ## Requirements
 
 - OpenVINO runtime (tested with 2026.4), installed with the official guide for [Linux](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-linux.html), [Windows](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-windows.html) or [macOS](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-macos.html)
-- For `intel:gpu` or `intel:npu`, an Intel GPU or NPU with its driver ([GPU setup][gpu], [NPU setup][npu]). macOS has the CPU device only.
+- For `xpu` or `npu`, an Intel GPU or NPU with its driver ([GPU setup][gpu], [NPU setup][npu]). macOS has the CPU device only.
 - Rust 1.92+
 
 `python -c "import openvino as ov; print(ov.Core().available_devices)"` lists the devices OpenVINO can see.
@@ -74,7 +74,7 @@ source "/path/to/extracted-folder/setupvars.sh"
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # add quantize=16, quantize=8, dynamic=True or batch=4
-ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device intel:gpu
+ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device xpu
 ```
 
 ```rust,no_run
@@ -82,7 +82,7 @@ use ultralytics_inference::{Device, InferenceConfig, YOLOModel};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = InferenceConfig::new()
-        .with_device(Device::IntelNpu) // IntelCpu, IntelGpu or IntelNpu
+        .with_device(Device::Npu) // Cpu, Xpu(0) or Npu
         .with_threads(8); // CPU inference threads
     let mut model = YOLOModel::load_with_config("yolo26n_openvino_model", config)?;
     let results = model.predict("assets/bus.jpg")?;
@@ -99,8 +99,8 @@ The run prints `Using OpenVINO Runtime` when the native path is active.
 - Dynamic exports are pinned to a static shape, using `--imgsz` and `--batch`.
 - The NPU runs at batch 1, and larger batches are split into single images.
 - The export fixes the precision (FP32, FP16 or INT8), so `--quantize` has no effect and prints a warning.
-- Only `cpu` and the Intel devices (`intel:cpu`, `intel:gpu`, `intel:npu`) are accepted, other devices give an error.
-- With `--ocr`, the PaddleOCR text recognizer runs on the CPU, or on the detector's CPU or GPU when the build also has the `openvino` feature. On `intel:npu` it runs on the CPU, since its input width changes with every crop.
+- Devices take the PyTorch names Ultralytics uses: `cpu`, `xpu` for the Intel GPU (`xpu:1` is OpenVINO `GPU.1`) and `npu`. Other devices give an error. The older `intel:cpu`, `intel:gpu` and `intel:npu` names still work with a deprecation warning.
+- With `--ocr`, the PaddleOCR text recognizer runs on the CPU, or on the detector's CPU or GPU when the build also has the `openvino` feature. On `npu` it runs on the CPU, since its input width changes with every crop.
 - Depth models skip the graph's final upsample and are resampled on the host. NPU depth values still differ from the CPU, an NPU precision limit also seen in Python.
 
 [gpu]: https://docs.openvino.ai/2026/get-started/install-openvino/configurations/configurations-intel-gpu.html

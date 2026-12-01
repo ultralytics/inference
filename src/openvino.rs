@@ -108,16 +108,15 @@ impl OvSession {
         host_upsample: bool,
         threads: usize,
     ) -> Result<Self> {
-        let device = match device {
-            None | Some(Device::Cpu | Device::IntelCpu) => DeviceType::CPU,
-            Some(Device::IntelGpu) => DeviceType::GPU,
-            Some(Device::IntelNpu) => DeviceType::NPU,
-            Some(other) => {
-                return Err(InferenceError::ConfigError(format!(
-                    "Device '{other}' cannot run an OpenVINO model; use cpu, intel:cpu, intel:gpu or intel:npu"
-                )));
-            }
+        let name = match device {
+            None => "CPU".to_owned(),
+            Some(d) => d.openvino_name().ok_or_else(|| {
+                InferenceError::ConfigError(format!(
+                    "Device '{d}' cannot run an OpenVINO model; use cpu, xpu or npu"
+                ))
+            })?,
         };
+        let device = DeviceType::from(name.as_str());
         let bin = xml.with_extension("bin");
         if !bin.is_file() {
             return Err(InferenceError::ModelLoadError(format!(

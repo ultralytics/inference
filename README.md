@@ -337,7 +337,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 | `--show-conf [<BOOL>]`   |       | Show confidences in box labels                                                                                                                                                                                               | `true`                                                                       |
 | `--show-boxes [<BOOL>]`  |       | Draw boxes and their labels                                                                                                                                                                                                  | `true`                                                                       |
 | `--line-width`           |       | Box line width in pixels, which also sizes labels                                                                                                                                                                            | from image size                                                              |
-| `--device`               |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, intel:cpu, intel:gpu, intel:npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
+| `--device`               |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, xpu, npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
 | `--verbose [<BOOL>]`     |       | Show verbose output                                                                                                                                                                                                          | `true`                                                                       |
 | `--classes`              |       | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"`                                                                                                                                                                  | all classes                                                                  |
 | `--tracker`              |       | `track` only: tracker name or YAML file                                                                                                                                                                                      | `tracktrack.yaml`                                                            |
@@ -718,9 +718,9 @@ cargo build --release --features cuda-preprocess
 # Apple CoreML (macOS/iOS)
 cargo build --release --features coreml
 
-# Intel OpenVINO (select the target hardware with intel:cpu, intel:gpu, or intel:npu)
+# Intel OpenVINO (xpu is the Intel GPU and npu the Intel NPU; unset runs OpenVINO on the CPU)
 cargo build --release --features openvino
-ultralytics-inference predict --source bus.jpg --device intel:gpu
+ultralytics-inference predict --source bus.jpg --device xpu
 
 # Native OpenVINO IR (.xml) models, run by the OpenVINO runtime without ONNX Runtime
 cargo build --release --features openvino-native
@@ -743,13 +743,13 @@ Providers missing from the chosen build are then absent at runtime: the default 
 
 > The CUDA and TensorRT binaries are built against CUDA 13, and no CUDA 12 build is published. To run them on CUDA 12, compile ONNX Runtime yourself and link it with `ORT_LIB_PATH`.
 
-> `openvino` uses a prebuilt ONNX Runtime with the OpenVINO provider (Linux x64 and Windows x64). The provider needs the OpenVINO runtime installed on the machine, and a `--device intel:*` run stops with an install hint when it is missing.
+> `openvino` uses a prebuilt ONNX Runtime with the OpenVINO provider (Linux x64 and Windows x64). The provider needs the OpenVINO runtime installed on the machine, and a `--device xpu` or `npu` run stops with an install hint when it is missing.
 
-**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `intel:cpu`, `intel:gpu` and `intel:npu`, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
+**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `cpu`, `xpu` (the Intel GPU, `xpu:1` for the second one) and `npu`, the PyTorch device names Ultralytics uses, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32, add quantize=16, quantize=8, dynamic=True or batch=4
-ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device intel:gpu
+ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device xpu
 ```
 
 **Available Features:**
