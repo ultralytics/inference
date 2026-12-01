@@ -7,7 +7,7 @@
 ```toml
 # Cargo.toml
 [dependencies]
-ultralytics-inference = { version = "0.0.62", features = ["openvino-native"] }
+ultralytics-inference = { version = "0.0.63", features = ["openvino-native"] }
 ```
 
 ```bash
