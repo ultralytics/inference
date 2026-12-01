@@ -185,4 +185,19 @@ mod tests {
             assert_eq!(Device::from_str(s).unwrap().to_string(), s);
         }
     }
+
+    #[test]
+    #[cfg(any(feature = "openvino", feature = "openvino-native"))]
+    fn test_openvino_name() {
+        for (s, name) in [
+            ("cpu", Some("CPU")),
+            ("xpu", Some("GPU")),
+            ("xpu:1", Some("GPU.1")),
+            ("npu", Some("NPU")),
+            ("cuda:0", None),
+        ] {
+            let device = Device::from_str(s).unwrap();
+            assert_eq!(device.openvino_name().as_deref(), name, "{s}");
+        }
+    }
 }
