@@ -314,6 +314,24 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
             let elapsed = start_time.elapsed().as_secs_f64();
             eprintln!("\r\x1b[K{}", progress_line(downloaded, total_size, elapsed));
 
+            // Every file downloaded here (model, image, archive, font) is binary, so a short
+            // body that is all text is an error page sent with a success status, as GitHub
+            // release downloads sometimes do. It is retried instead of saved.
+            if downloaded <= 4096
+                && let Ok(body) = fs::read(&temp_path)
+                && let Ok(text) = std::str::from_utf8(&body)
+                && !text.contains('\0')
+            {
+                let _ = fs::remove_file(&temp_path);
+                return Err(fail(
+                    format!(
+                        "{url} sent a {downloaded} byte text page instead of the file: {}",
+                        text.trim()
+                    ),
+                    true,
+                ));
+            }
+
             if let Err(e) = fs::rename(&temp_path, dest) {
                 let _ = fs::remove_file(&temp_path);
                 if dest.exists() {
@@ -451,6 +469,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("missing.onnx");
         assert!(download_file(&format!("{ASSETS_BASE_URL}/missing.onnx"), &dest).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A short text page sent with a success status is retried and never saved.
+    #[test]
+    fn test_text_page_is_not_saved() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/yolo26n.onnx", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(MAX_RETRIES as usize).flatten() {
+                let _ = stream.read(&mut [0u8; 1024]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nerror page\n",
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let err = download_file(&url, &dir.path().join("yolo26n.onnx")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("11 byte text page instead of the file: error page"),
+            "{err}"
+        );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
