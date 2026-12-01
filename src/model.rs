@@ -1003,7 +1003,7 @@ impl YOLOModel {
     /// Build the `OpenVINO` execution provider for `device_type` (`CPU`, `GPU` or `NPU`) with a
     /// compiled-model cache, mirroring the `TensorRT` engine cache.
     ///
-    /// The cache (`.ov_cache/`) lets repeat NPU loads skip about a second of compilation. The GPU
+    /// The cache (`.ov_cache/`) lets repeat NPU loads skip about a second of compilation. Every GPU
     /// gets none: a GPU model loaded from the cache drops end2end detections, and the GPU driver
     /// keeps its own kernel cache, so reloads are fast without it. Precision, streams, and thread
     /// count are intentionally left to `OpenVINO`'s defaults, which already pick the optimal
@@ -1026,7 +1026,7 @@ impl YOLOModel {
             .join(".ov_cache")
             .join(format!("{stem}_{}", device_type.to_ascii_lowercase()));
         let mut ep = ort::ep::OpenVINO::default().with_device_type(device_type);
-        if device_type != "GPU" && crate::io::is_writable_dir(&cache_dir) {
+        if !device_type.starts_with("GPU") && crate::io::is_writable_dir(&cache_dir) {
             ep = ep.with_cache_dir(cache_dir.to_string_lossy());
         }
         ep.build()
