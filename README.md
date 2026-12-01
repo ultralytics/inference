@@ -254,7 +254,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.62 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.63 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -274,7 +274,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.62 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.63 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -313,34 +313,34 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 
 **CLI Options:**
 
-| Option                   | Short | Description                                                                                                                                                                                                                  | Default                                                                      |
-| ------------------------ | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `--model`                | `-m`  | Path to ONNX model file; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                                                                                                | `yolo26n.onnx`                                                               |
-| `--task`                 |       | Task type (`detect`, `segment`, `semantic`\*, `depth`\*, `classify`, `pose`, `obb`); selects nano model when `--model` is omitted                                                                                            | `detect`                                                                     |
-| `--source`               | `-s`  | Input source (image, directory, glob, video, webcam index, or URL)                                                                                                                                                           | Task-dependent Ultralytics URL assets                                        |
-| `--conf`                 |       | Confidence threshold                                                                                                                                                                                                         | `0.25` (`0.1` for `track`)                                                   |
-| `--iou`                  |       | IoU threshold for NMS                                                                                                                                                                                                        | `0.5`                                                                        |
-| `--max-det`              |       | Maximum number of detections                                                                                                                                                                                                 | `300`                                                                        |
-| `--imgsz`                |       | Inference image size                                                                                                                                                                                                         | model metadata                                                               |
-| `--rect [<BOOL>]`        |       | Enable rectangular inference (minimal padding)                                                                                                                                                                               | `true`                                                                       |
-| `--tile [<TILE>]`        |       | Tile size for overlapping-window inference; bare `--tile` uses `--imgsz`                                                                                                                                                     | off                                                                          |
-| `--tile-overlap`         |       | Fraction of each tile shared with its neighbor                                                                                                                                                                               | `0.2`                                                                        |
-| `--retina-masks`         |       | Build segmentation masks at the original image size instead of the inference size                                                                                                                                            | `false`                                                                      |
-| `--ocr [<RECOGNIZER>]`   |       | Read the text in each box, oriented box or mask with PaddleOCR; bare `--ocr` uses PP-OCRv6, or name a PP-OCRv5 language model; without `--model` this runs `yolo26n-text.onnx`                                               | off                                                                          |
-| `--batch`                |       | Batch size for inference                                                                                                                                                                                                     | `1`                                                                          |
-| `--quantize`             |       | Inference precision: `8`, `16`, `32`, `int8`, `fp16`, `fp32`, `w8a8`, `w16a16`, `w32a32`, `w8a16`, or `w8a32`                                                                                                                | Model precision                                                              |
-| `--save [<BOOL>]`        |       | Save annotated results to runs/\<task\>/predict                                                                                                                                                                              | `true`                                                                       |
-| `--save-frames`          |       | Save individual frames for video input (instead of video file)                                                                                                                                                               | `false`                                                                      |
-| `--save-json`            |       | Save semantic segmentation class-map PNGs for external evaluation                                                                                                                                                            | `false`                                                                      |
-| `--show`                 |       | Display results in a window                                                                                                                                                                                                  | `false`                                                                      |
-| `--show-labels [<BOOL>]` |       | Show class names in box labels                                                                                                                                                                                               | `true`                                                                       |
-| `--show-conf [<BOOL>]`   |       | Show confidences in box labels                                                                                                                                                                                               | `true`                                                                       |
-| `--show-boxes [<BOOL>]`  |       | Draw boxes and their labels                                                                                                                                                                                                  | `true`                                                                       |
-| `--line-width`           |       | Box line width in pixels, which also sizes labels                                                                                                                                                                            | from image size                                                              |
-| `--device`               |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, intel:cpu, intel:gpu, intel:npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
-| `--verbose [<BOOL>]`     |       | Show verbose output                                                                                                                                                                                                          | `true`                                                                       |
-| `--classes`              |       | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"`                                                                                                                                                                  | all classes                                                                  |
-| `--tracker`              |       | `track` only: tracker name or YAML file                                                                                                                                                                                      | `tracktrack.yaml`                                                            |
+| Option                   | Short | Description                                                                                                                                                                                           | Default                                                                      |
+| ------------------------ | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `--model`                | `-m`  | Path to ONNX model file; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                                                                         | `yolo26n.onnx`                                                               |
+| `--task`                 |       | Task type (`detect`, `segment`, `semantic`\*, `depth`\*, `classify`, `pose`, `obb`); selects nano model when `--model` is omitted                                                                     | `detect`                                                                     |
+| `--source`               | `-s`  | Input source (image, directory, glob, video, webcam index, or URL)                                                                                                                                    | Task-dependent Ultralytics URL assets                                        |
+| `--conf`                 |       | Confidence threshold                                                                                                                                                                                  | `0.25` (`0.1` for `track`)                                                   |
+| `--iou`                  |       | IoU threshold for NMS                                                                                                                                                                                 | `0.5`                                                                        |
+| `--max-det`              |       | Maximum number of detections                                                                                                                                                                          | `300`                                                                        |
+| `--imgsz`                |       | Inference image size                                                                                                                                                                                  | model metadata                                                               |
+| `--rect [<BOOL>]`        |       | Enable rectangular inference (minimal padding)                                                                                                                                                        | `true`                                                                       |
+| `--tile [<TILE>]`        |       | Tile size for overlapping-window inference; bare `--tile` uses `--imgsz`                                                                                                                              | off                                                                          |
+| `--tile-overlap`         |       | Fraction of each tile shared with its neighbor                                                                                                                                                        | `0.2`                                                                        |
+| `--retina-masks`         |       | Build segmentation masks at the original image size instead of the inference size                                                                                                                     | `false`                                                                      |
+| `--ocr [<RECOGNIZER>]`   |       | Read the text in each box, oriented box or mask with PaddleOCR; bare `--ocr` uses PP-OCRv6, or name a PP-OCRv5 language model; without `--model` this runs `yolo26n-text.onnx`                        | off                                                                          |
+| `--batch`                |       | Batch size for inference                                                                                                                                                                              | `1`                                                                          |
+| `--quantize`             |       | Inference precision: `8`, `16`, `32`, `int8`, `fp16`, `fp32`, `w8a8`, `w16a16`, `w32a32`, `w8a16`, or `w8a32`                                                                                         | Model precision                                                              |
+| `--save [<BOOL>]`        |       | Save annotated results to runs/\<task\>/predict                                                                                                                                                       | `true`                                                                       |
+| `--save-frames`          |       | Save individual frames for video input (instead of video file)                                                                                                                                        | `false`                                                                      |
+| `--save-json`            |       | Save semantic segmentation class-map PNGs for external evaluation                                                                                                                                     | `false`                                                                      |
+| `--show`                 |       | Display results in a window                                                                                                                                                                           | `false`                                                                      |
+| `--show-labels [<BOOL>]` |       | Show class names in box labels                                                                                                                                                                        | `true`                                                                       |
+| `--show-conf [<BOOL>]`   |       | Show confidences in box labels                                                                                                                                                                        | `true`                                                                       |
+| `--show-boxes [<BOOL>]`  |       | Draw boxes and their labels                                                                                                                                                                           | `true`                                                                       |
+| `--line-width`           |       | Box line width in pixels, which also sizes labels                                                                                                                                                     | from image size                                                              |
+| `--device`               |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, xpu, npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
+| `--verbose [<BOOL>]`     |       | Show verbose output                                                                                                                                                                                   | `true`                                                                       |
+| `--classes`              |       | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"`                                                                                                                                           | all classes                                                                  |
+| `--tracker`              |       | `track` only: tracker name or YAML file                                                                                                                                                               | `tracktrack.yaml`                                                            |
 
 `[<BOOL>]` marks a flag whose value is optional: passing it bare (`--rect`) sets it to `true`, and an explicit `--rect false` or `--rect=false` turns it off.
 
@@ -401,7 +401,7 @@ Add to your `Cargo.toml` (choose one):
 ```toml
 # Stable release from crates.io
 [dependencies]
-ultralytics-inference = "0.0.62"
+ultralytics-inference = "0.0.63"
 ```
 
 ```toml
@@ -718,9 +718,9 @@ cargo build --release --features cuda-preprocess
 # Apple CoreML (macOS/iOS)
 cargo build --release --features coreml
 
-# Intel OpenVINO (select the target hardware with intel:cpu, intel:gpu, or intel:npu)
+# Intel OpenVINO (xpu is the Intel GPU and npu the Intel NPU; cpu or unset runs OpenVINO on the CPU)
 cargo build --release --features openvino
-ultralytics-inference predict --source bus.jpg --device intel:gpu
+ultralytics-inference predict --source bus.jpg --device xpu
 
 # Native OpenVINO IR (.xml) models, run by the OpenVINO runtime without ONNX Runtime
 cargo build --release --features openvino-native
@@ -735,7 +735,7 @@ Each accelerator feature links a prebuilt ONNX Runtime containing that provider.
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.62", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.63", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
@@ -743,13 +743,13 @@ Providers missing from the chosen build are then absent at runtime: the default 
 
 > The CUDA and TensorRT binaries are built against CUDA 13, and no CUDA 12 build is published. To run them on CUDA 12, compile ONNX Runtime yourself and link it with `ORT_LIB_PATH`.
 
-> `openvino` uses a prebuilt ONNX Runtime with the OpenVINO provider (Linux x64 and Windows x64). The provider needs the OpenVINO runtime installed on the machine, and a `--device intel:*` run stops with an install hint when it is missing.
+> `openvino` uses a prebuilt ONNX Runtime with the OpenVINO provider (Linux x64 and Windows x64). The provider needs the OpenVINO runtime installed on the machine, and a `--device xpu` or `npu` run stops with an install hint when it is missing, while `cpu` falls back to the plain CPU.
 
-**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `intel:cpu`, `intel:gpu` and `intel:npu`, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
+**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `cpu`, `xpu` (the Intel GPU, `xpu:1` for the second one) and `npu`, the PyTorch device names Ultralytics uses, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32, add quantize=16, quantize=8, dynamic=True or batch=4
-ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device intel:gpu
+ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device xpu
 ```
 
 **Available Features:**

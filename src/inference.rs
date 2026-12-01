@@ -397,7 +397,7 @@ impl InferenceConfig {
     /// # Arguments
     ///
     /// * `device` - The device to use (e.g. `Device::Cpu`, `Device::Cuda(0)`,
-    ///   `Device::CoreMl`, `Device::IntelGpu`).
+    ///   `Device::CoreMl`, `Device::Xpu(0)`).
     ///
     /// # Example
     ///
@@ -407,9 +407,9 @@ impl InferenceConfig {
     /// let config = InferenceConfig::new()
     ///     .with_device(Device::CoreMl); // CoreML on Apple Silicon
     ///
-    /// // OpenVINO on Intel hardware (intel:cpu, intel:gpu, intel:npu)
+    /// // OpenVINO on the Intel GPU (xpu); Device::Npu is the Intel NPU
     /// let intel = InferenceConfig::new()
-    ///     .with_device(Device::IntelGpu);
+    ///     .with_device(Device::Xpu(0));
     /// ```
     ///
     /// # Returns

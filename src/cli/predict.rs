@@ -866,7 +866,7 @@ mod tests {
             ..predict_args()
         };
 
-        let config = build_inference_config(&args, Some(crate::Device::IntelCpu)).unwrap();
+        let config = build_inference_config(&args, Some(crate::Device::Npu)).unwrap();
 
         assert!((config.confidence_threshold - 0.42).abs() < f32::EPSILON);
         assert!((config.iou_threshold - 0.55).abs() < f32::EPSILON);
@@ -874,7 +874,7 @@ mod tests {
         assert_eq!(config.imgsz, Some((512, 512)));
         assert_eq!(config.batch, Some(4));
         assert_eq!(config.quantize, Some(Quantization::Fp16));
-        assert_eq!(config.device, Some(crate::Device::IntelCpu));
+        assert_eq!(config.device, Some(crate::Device::Npu));
         assert!(config.save_frames);
         assert_eq!(config.tile, Some(320));
         assert!((config.tile_overlap - 0.3).abs() < f32::EPSILON);

@@ -253,7 +253,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.62 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.63 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -273,7 +273,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.62 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.63 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -308,34 +308,34 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 
 **CLI 选项：**
 
-| 选项                     | 简写 | 说明                                                                                                                                                                                         | 默认值                                                          |
-| ------------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `--model`                | `-m` | ONNX 模型文件路径；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                                                                              | `yolo26n.onnx`                                                  |
-| `--task`                 |      | 任务类型（`detect`、`segment`、`semantic`\*、`depth`\*、`classify`、`pose`、`obb`）；省略 `--model` 时选择 nano 模型                                                                         | `detect`                                                        |
-| `--source`               | `-s` | 输入源（图片、目录、glob、视频、摄像头索引或 URL）                                                                                                                                           | 与任务相关的 Ultralytics URL 资源                               |
-| `--conf`                 |      | 置信度阈值                                                                                                                                                                                   | `0.25`（`track` 为 `0.1`）                                      |
-| `--iou`                  |      | NMS IoU 阈值                                                                                                                                                                                 | `0.5`                                                           |
-| `--max-det`              |      | 最大检测数量                                                                                                                                                                                 | `300`                                                           |
-| `--imgsz`                |      | 推理图片尺寸                                                                                                                                                                                 | 模型元数据                                                      |
-| `--rect [<BOOL>]`        |      | 启用矩形推理（最小填充）                                                                                                                                                                     | `true`                                                          |
-| `--tile [<TILE>]`        |      | 切片推理的窗口尺寸，窗口互相重叠；不带值的 `--tile` 使用 `--imgsz`                                                                                                                           | 关闭                                                            |
-| `--tile-overlap`         |      | 每个切片窗口与相邻窗口重叠的比例                                                                                                                                                             | `0.2`                                                           |
-| `--retina-masks`         |      | 以原图尺寸生成分割掩码，而不是推理尺寸                                                                                                                                                       | `false`                                                         |
-| `--ocr [<RECOGNIZER>]`   |      | 使用 PaddleOCR 识别每个框、旋转框或掩码中的文字；不带值时使用 PP-OCRv6，也可指定 PP-OCRv5 语言模型；省略 `--model` 时使用 `yolo26n-text.onnx`                                                | 关闭                                                            |
-| `--batch`                |      | 推理 batch size                                                                                                                                                                              | `1`                                                             |
-| `--quantize`             |      | 推理精度：`8`、`16`、`32`、`int8`、`fp16`、`fp32`、`w8a8`、`w16a16`、`w32a32`、`w8a16` 或 `w8a32`                                                                                            | 模型精度                                                        |
-| `--save [<BOOL>]`        |      | 将标注结果保存到 runs/\<task\>/predict                                                                                                                                                       | `true`                                                          |
-| `--save-frames`          |      | 为视频输入保存单帧（而不是视频文件）                                                                                                                                                         | `false`                                                         |
-| `--save-json`            |      | 保存语义分割类别图 PNG，便于外部评估                                                                                                                                                         | `false`                                                         |
-| `--show`                 |      | 在窗口中显示结果                                                                                                                                                                             | `false`                                                         |
-| `--show-labels [<BOOL>]` |      | 在框标签中显示类别名称                                                                                                                                                                       | `true`                                                          |
-| `--show-conf [<BOOL>]`   |      | 在框标签中显示置信度                                                                                                                                                                         | `true`                                                          |
-| `--show-boxes [<BOOL>]`  |      | 绘制框及其标签                                                                                                                                                                               | `true`                                                          |
-| `--line-width`           |      | 框线宽（像素），同时决定标签大小                                                                                                                                                             | 按图片尺寸                                                      |
-| `--device`               |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、intel:cpu、intel:gpu、intel:npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
-| `--verbose [<BOOL>]`     |      | 显示详细输出                                                                                                                                                                                 | `true`                                                          |
-| `--classes`              |      | 按类别 ID 过滤，例如 `0`、`"0,1,2"` 或 `"[0, 1, 2]"`                                                                                                                                         | 所有类别                                                        |
-| `--tracker`              |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                                           | `tracktrack.yaml`                                               |
+| 选项                     | 简写 | 说明                                                                                                                                                                  | 默认值                                                          |
+| ------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `--model`                | `-m` | ONNX 模型文件路径；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                                                       | `yolo26n.onnx`                                                  |
+| `--task`                 |      | 任务类型（`detect`、`segment`、`semantic`\*、`depth`\*、`classify`、`pose`、`obb`）；省略 `--model` 时选择 nano 模型                                                  | `detect`                                                        |
+| `--source`               | `-s` | 输入源（图片、目录、glob、视频、摄像头索引或 URL）                                                                                                                    | 与任务相关的 Ultralytics URL 资源                               |
+| `--conf`                 |      | 置信度阈值                                                                                                                                                            | `0.25`（`track` 为 `0.1`）                                      |
+| `--iou`                  |      | NMS IoU 阈值                                                                                                                                                          | `0.5`                                                           |
+| `--max-det`              |      | 最大检测数量                                                                                                                                                          | `300`                                                           |
+| `--imgsz`                |      | 推理图片尺寸                                                                                                                                                          | 模型元数据                                                      |
+| `--rect [<BOOL>]`        |      | 启用矩形推理（最小填充）                                                                                                                                              | `true`                                                          |
+| `--tile [<TILE>]`        |      | 切片推理的窗口尺寸，窗口互相重叠；不带值的 `--tile` 使用 `--imgsz`                                                                                                    | 关闭                                                            |
+| `--tile-overlap`         |      | 每个切片窗口与相邻窗口重叠的比例                                                                                                                                      | `0.2`                                                           |
+| `--retina-masks`         |      | 以原图尺寸生成分割掩码，而不是推理尺寸                                                                                                                                | `false`                                                         |
+| `--ocr [<RECOGNIZER>]`   |      | 使用 PaddleOCR 识别每个框、旋转框或掩码中的文字；不带值时使用 PP-OCRv6，也可指定 PP-OCRv5 语言模型；省略 `--model` 时使用 `yolo26n-text.onnx`                         | 关闭                                                            |
+| `--batch`                |      | 推理 batch size                                                                                                                                                       | `1`                                                             |
+| `--quantize`             |      | 推理精度：`8`、`16`、`32`、`int8`、`fp16`、`fp32`、`w8a8`、`w16a16`、`w32a32`、`w8a16` 或 `w8a32`                                                                     | 模型精度                                                        |
+| `--save [<BOOL>]`        |      | 将标注结果保存到 runs/\<task\>/predict                                                                                                                                | `true`                                                          |
+| `--save-frames`          |      | 为视频输入保存单帧（而不是视频文件）                                                                                                                                  | `false`                                                         |
+| `--save-json`            |      | 保存语义分割类别图 PNG，便于外部评估                                                                                                                                  | `false`                                                         |
+| `--show`                 |      | 在窗口中显示结果                                                                                                                                                      | `false`                                                         |
+| `--show-labels [<BOOL>]` |      | 在框标签中显示类别名称                                                                                                                                                | `true`                                                          |
+| `--show-conf [<BOOL>]`   |      | 在框标签中显示置信度                                                                                                                                                  | `true`                                                          |
+| `--show-boxes [<BOOL>]`  |      | 绘制框及其标签                                                                                                                                                        | `true`                                                          |
+| `--line-width`           |      | 框线宽（像素），同时决定标签大小                                                                                                                                      | 按图片尺寸                                                      |
+| `--device`               |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、xpu、npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
+| `--verbose [<BOOL>]`     |      | 显示详细输出                                                                                                                                                          | `true`                                                          |
+| `--classes`              |      | 按类别 ID 过滤，例如 `0`、`"0,1,2"` 或 `"[0, 1, 2]"`                                                                                                                  | 所有类别                                                        |
+| `--tracker`              |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                    | `tracktrack.yaml`                                               |
 
 `[<BOOL>]` 表示该标志的值是可选的：单独传入（`--rect`）即为 `true`，也可显式使用 `--rect false` 或 `--rect=false` 关闭。
 
@@ -396,7 +396,7 @@ YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并�
 ```toml
 # crates.io 稳定版本
 [dependencies]
-ultralytics-inference = "0.0.62"
+ultralytics-inference = "0.0.63"
 ```
 
 ```toml
@@ -708,9 +708,9 @@ cargo build --release --features cuda-preprocess
 # Apple CoreML（macOS/iOS）
 cargo build --release --features coreml
 
-# Intel OpenVINO（使用 intel:cpu、intel:gpu 或 intel:npu 选择目标硬件）
+# Intel OpenVINO（xpu 为 Intel GPU，npu 为 Intel NPU；cpu 或不设置时在 CPU 上运行 OpenVINO）
 cargo build --release --features openvino
-ultralytics-inference predict --source bus.jpg --device intel:gpu
+ultralytics-inference predict --source bus.jpg --device xpu
 
 # 原生 OpenVINO IR（.xml）模型，由 OpenVINO 运行时直接运行，不经过 ONNX Runtime
 cargo build --release --features openvino-native
@@ -725,7 +725,7 @@ cargo build --release --features "cuda,tensorrt"
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.62", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.63", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
@@ -733,13 +733,13 @@ ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 
 > CUDA 与 TensorRT 二进制基于 CUDA 13 构建，且未发布 CUDA 12 版本。若需在 CUDA 12 上运行，请自行编译 ONNX Runtime，并通过 `ORT_LIB_PATH` 链接该构建。
 
-> `openvino` 使用包含 OpenVINO provider 的预编译 ONNX Runtime（Linux x64 和 Windows x64）。该 provider 需要机器上已安装 OpenVINO 运行时，缺失时 `--device intel:*` 会停止并给出安装提示。
+> `openvino` 使用包含 OpenVINO provider 的预编译 ONNX Runtime（Linux x64 和 Windows x64）。该 provider 需要机器上已安装 OpenVINO 运行时，缺失时 `--device xpu` 或 `npu` 会停止并给出安装提示，而 `cpu` 会回退到普通 CPU。
 
-**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `intel:cpu`、`intel:gpu` 和 `intel:npu` 上运行，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
+**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `cpu`、`xpu`（Intel GPU，第二块用 `xpu:1`）和 `npu` 上运行，即 Ultralytics 使用的 PyTorch 设备名，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32，可加 quantize=16、quantize=8、dynamic=True 或 batch=4
-ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device intel:gpu
+ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --device xpu
 ```
 
 **可用 Features：**
