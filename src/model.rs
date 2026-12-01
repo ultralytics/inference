@@ -376,6 +376,13 @@ impl YOLOModel {
         if let Some(device) = &config.device {
             // User requested specific device
             match device {
+                // OpenVINO runs on the CPU when built in, and falls back to the plain CPU below.
+                #[cfg(feature = "openvino")]
+                crate::Device::Cpu => eps.push((
+                    Self::build_openvino_ep(path, "CPU"),
+                    "OpenVINOExecutionProvider",
+                )),
+                #[cfg(not(feature = "openvino"))]
                 crate::Device::Cpu => {}
                 #[cfg(feature = "cuda")]
                 crate::Device::Cuda(i) => eps.push((
@@ -495,9 +502,9 @@ impl YOLOModel {
         }
 
         // Each provider registers on its own, so the session is named after the first one
-        // that actually registered (CPU when none did). A requested device must not silently
-        // run on the CPU instead, so its failure is an error; the default device skips to the
-        // next provider, and fails only when the cuda-preprocess stream is bound and no GPU
+        // that actually registered (CPU when none did). A requested device other than the CPU
+        // must not silently run on the CPU instead, so its failure is an error; the default and
+        // CPU devices skip to the next provider, and fails only when the cuda-preprocess stream is bound and no GPU
         // provider registered, since a CPU fallback would panic at `bind_input` (#251).
         #[cfg(feature = "cuda-preprocess")]
         let gpu_stream = cuda_pre_stream.is_some();
@@ -536,7 +543,9 @@ impl YOLOModel {
                     }
                     uses_xnnpack |= name == "XNNPACKExecutionProvider";
                 }
-                Err(e) if config.device.is_some() => return Err(load_error(name, e)),
+                Err(e) if !matches!(config.device, None | Some(crate::Device::Cpu)) => {
+                    return Err(load_error(name, e));
+                }
                 Err(e) => {
                     warn!("{name} is unavailable, trying the next provider: {e}");
                     if is_gpu(name) {

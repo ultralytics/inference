@@ -718,7 +718,7 @@ cargo build --release --features cuda-preprocess
 # Apple CoreML (macOS/iOS)
 cargo build --release --features coreml
 
-# Intel OpenVINO (xpu is the Intel GPU and npu the Intel NPU; unset runs OpenVINO on the CPU)
+# Intel OpenVINO (xpu is the Intel GPU and npu the Intel NPU; cpu or unset runs OpenVINO on the CPU)
 cargo build --release --features openvino
 ultralytics-inference predict --source bus.jpg --device xpu
 
