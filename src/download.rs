@@ -314,13 +314,15 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
             let elapsed = start_time.elapsed().as_secs_f64();
             eprintln!("\r\x1b[K{}", progress_line(downloaded, total_size, elapsed));
 
-            // Every file downloaded here (model, image, archive, font) is binary, so a short
-            // body that is all text is an error page sent with a success status, as GitHub
-            // release downloads sometimes do. It is retried instead of saved.
+            // Models, archives and fonts are binary, and the only text images (ASCII PNM) start
+            // with a header `image` knows, so a short text body that is not an image is an error
+            // page sent with a success status, as GitHub release downloads sometimes do. It is
+            // retried instead of saved.
             if downloaded <= 4096
                 && let Ok(body) = fs::read(&temp_path)
                 && let Ok(text) = std::str::from_utf8(&body)
                 && !text.contains('\0')
+                && image::guess_format(&body).is_err()
             {
                 let _ = fs::remove_file(&temp_path);
                 return Err(fail(
@@ -472,19 +474,30 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// Serve `body` with a success status for `times` requests on a local port.
+    fn serve(body: &'static str, times: usize) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(times).flatten() {
+                let _ = stream.read(&mut [0u8; 1024]);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all([head.as_bytes(), body.as_bytes()].concat().as_slice());
+            }
+        });
+        format!("http://{addr}")
+    }
+
     /// A short text page sent with a success status is retried and never saved.
     #[test]
     fn test_text_page_is_not_saved() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/yolo26n.onnx", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().take(MAX_RETRIES as usize).flatten() {
-                let _ = stream.read(&mut [0u8; 1024]);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nerror page\n",
-                );
-            }
-        });
+        let url = format!(
+            "{}/yolo26n.onnx",
+            serve("error page\n", MAX_RETRIES as usize)
+        );
         let dir = tempfile::tempdir().unwrap();
         let err = download_file(&url, &dir.path().join("yolo26n.onnx")).unwrap_err();
         assert!(
@@ -493,6 +506,18 @@ mod tests {
             "{err}"
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A small ASCII PNM image is text too, and is saved like any other image.
+    #[test]
+    fn test_ascii_pnm_is_saved() {
+        let pnm = "P1\n2 2\n0 1\n1 0\n";
+        let url = format!("{}/tiny.pbm", serve(pnm, 1));
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("tiny.pbm");
+        download_file(&url, &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), pnm);
+        assert_eq!(image::open(&dest).unwrap().width(), 2);
     }
 
     #[test]
