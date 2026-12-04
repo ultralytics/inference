@@ -2,6 +2,8 @@
 
 //! Utility functions for the inference library
 
+use wide::f32x8;
+
 /// Calculate `IoU` (Intersection over Union) between two bounding boxes
 ///
 /// # Arguments
@@ -88,15 +90,6 @@ struct ProbIouBox {
 }
 
 impl ProbIouBox {
-    /// Reduce every box once, keeping each score and class alongside it so the shared
-    /// suppression loop can consume the result directly.
-    fn prepare_all(boxes: &[([f32; 5], f32, usize)]) -> Vec<(Self, f32, usize)> {
-        boxes
-            .iter()
-            .map(|(b, score, class)| (Self::new(b), *score, *class))
-            .collect()
-    }
-
     fn new(b: &[f32; 5]) -> Self {
         let (a, bb, c) = get_covariance_params(b[2], b[3], b[4]);
         Self {
@@ -134,57 +127,10 @@ fn probiou_prepared(p1: &ProbIouBox, p2: &ProbIouBox) -> f32 {
     1.0 - hd
 }
 
-/// [`probiou_prepared`] for NMS at `iou_threshold`, returning 0 for a pair whose centers are too
-/// far apart to overlap above it. The `ProbIoU` distance is at least `|d|^2 / (4 * trace)` of the
-/// summed covariances, and the overlap exceeds the threshold only when that distance is below
-/// `-ln(1 - (1 - iou_threshold)^2)`, so the skipped pairs never decide a suppression.
-///
-/// The bound ignores the `1e-7` stabilizers in [`probiou_prepared`], which only matter for tiny
-/// or degenerate boxes, so pairs whose summed covariance determinant is below 1 (boxes of about
-/// 2 px or less) and thresholds of 0.99 and above always take the full computation.
-fn probiou_for_nms(iou_threshold: f32) -> impl Fn(&ProbIouBox, &ProbIouBox) -> f32 {
-    // 1% margin over the bound so float rounding in the full computation cannot matter.
-    let gap = 1.0 - iou_threshold;
-    let limit = if iou_threshold < 0.99 {
-        -gap.mul_add(-gap, 1.0).ln() * 4.04
-    } else {
-        f32::INFINITY
-    };
-    move |p, q| {
-        let d2 = (p.x - q.x).mul_add(p.x - q.x, (p.y - q.y).powi(2));
-        let det = (p.a + q.a).mul_add(p.b + q.b, -(p.c + q.c).powi(2));
-        if det >= 1.0 && d2 > limit * (p.a + p.b + q.a + q.b) {
-            0.0
-        } else {
-            probiou_prepared(p, q)
-        }
-    }
-}
-
-/// Shared per-class NMS implementation used by axis-aligned and rotated boxes.
-///
-/// `overlap` computes the IoU-like suppression score for the task-specific box type.
-/// The public wrappers keep task-specific signatures while sharing the score sorting,
-/// class filtering, and suppression loop.
-///
-/// `fast` runs Fast-NMS, where a suppressed box still suppresses the boxes below it, as
-/// Ultralytics does for rotated boxes. Otherwise only kept boxes suppress (greedy NMS).
-fn nms_by_class<T>(
-    boxes: &[(T, f32, usize)],
-    iou_threshold: f32,
-    max_det: usize,
-    fast: bool,
-    overlap: impl Fn(&T, &T) -> f32,
-) -> Vec<usize> {
-    // `max_det == 0` is reachable through `with_max_det(0)` and `--max-det 0`, and the cap
-    // below is only checked after a box is pushed, so it has to be rejected up front.
-    if boxes.is_empty() || max_det == 0 {
-        return vec![];
-    }
-
-    // Sort by score (descending), with any NaN last. `total_cmp` alone would rank a positive
-    // NaN above every finite score, letting it suppress a valid overlapping box of the same
-    // class; testing `is_nan` first processes every real score before the NaNs.
+/// Box indices by descending score, with any NaN last. `total_cmp` alone would rank a positive
+/// NaN above every finite score, letting it suppress a valid overlapping box of the same class;
+/// testing `is_nan` first processes every real score before the NaNs.
+fn score_order<T>(boxes: &[(T, f32, usize)]) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..boxes.len()).collect();
     indices.sort_by(|&a, &b| {
         boxes[a]
@@ -193,35 +139,7 @@ fn nms_by_class<T>(
             .cmp(&boxes[b].1.is_nan())
             .then_with(|| boxes[b].1.total_cmp(&boxes[a].1))
     });
-
-    let mut keep = vec![];
-    let mut suppressed = vec![false; boxes.len()];
-
-    for (pos, &i) in indices.iter().enumerate() {
-        if !suppressed[i] {
-            keep.push(i);
-            // Callers cap the result at `max_det`, so suppression past that point only decides
-            // the order of boxes that are dropped. Stopping here is not an approximation.
-            if keep.len() >= max_det {
-                break;
-            }
-        } else if !fast {
-            continue;
-        }
-
-        let class_i = boxes[i].2;
-
-        for &j in &indices[pos + 1..] {
-            if !suppressed[j] && boxes[j].2 == class_i {
-                let iou = overlap(&boxes[i].0, &boxes[j].0);
-                if iou > iou_threshold {
-                    suppressed[j] = true;
-                }
-            }
-        }
-    }
-
-    keep
+    indices
 }
 
 /// Per-class Non-Maximum Suppression (NMS) for filtering overlapping detections
@@ -244,7 +162,32 @@ pub fn nms_per_class(
     iou_threshold: f32,
     max_det: usize,
 ) -> Vec<usize> {
-    nms_by_class(boxes, iou_threshold, max_det, false, calculate_iou)
+    // `max_det == 0` is reachable through `with_max_det(0)` and `--max-det 0`, and the cap
+    // below is only checked after a box is pushed, so it has to be rejected up front.
+    if boxes.is_empty() || max_det == 0 {
+        return vec![];
+    }
+    let indices = score_order(boxes);
+    let mut keep = vec![];
+    let mut suppressed = vec![false; boxes.len()];
+    for (pos, &i) in indices.iter().enumerate() {
+        if suppressed[i] {
+            continue;
+        }
+        keep.push(i);
+        if keep.len() >= max_det {
+            break;
+        }
+        for &j in &indices[pos + 1..] {
+            if !suppressed[j]
+                && boxes[j].2 == boxes[i].2
+                && calculate_iou(&boxes[i].0, &boxes[j].0) > iou_threshold
+            {
+                suppressed[j] = true;
+            }
+        }
+    }
+    keep
 }
 
 /// Rotated Per-class Non-Maximum Suppression (NMS) using `ProbIoU`
@@ -254,6 +197,14 @@ pub fn nms_per_class(
 /// which correctly handles the rotation angle of the boxes. Like Ultralytics, it runs Fast-NMS:
 /// a box overlapping any higher-scoring box of its class is dropped, even one that was dropped
 /// itself.
+///
+/// Every pair is first tested, eight at a time, against a bound that rules out an overlap above
+/// the threshold: the `ProbIoU` distance is at least `|d|^2 / (4 * trace)` of the summed
+/// covariances, and the overlap exceeds the threshold only when that distance is below
+/// `-ln(1 - (1 - iou_threshold)^2)`. The bound ignores the `1e-7` stabilizers in
+/// [`probiou_prepared`], which only matter for tiny or degenerate boxes, so pairs whose summed
+/// covariance determinant is below 1 (boxes of about 2 px or less) and thresholds of 0.99 and
+/// above always take the full computation.
 ///
 /// # Arguments
 ///
@@ -269,13 +220,69 @@ pub fn nms_rotated_per_class(
     iou_threshold: f32,
     max_det: usize,
 ) -> Vec<usize> {
-    nms_by_class(
-        &ProbIouBox::prepare_all(boxes),
-        iou_threshold,
-        max_det,
-        true,
-        probiou_for_nms(iou_threshold),
-    )
+    if boxes.is_empty() || max_det == 0 {
+        return vec![];
+    }
+    // 1% margin over the bound so float rounding in the full computation cannot matter.
+    let gap = 1.0 - iou_threshold;
+    let limit = f32x8::splat(if iou_threshold < 0.99 {
+        -gap.mul_add(-gap, 1.0).ln() * 4.04
+    } else {
+        f32::INFINITY
+    });
+    let order = score_order(boxes);
+    let n = order.len();
+    let prepared: Vec<ProbIouBox> = order
+        .iter()
+        .map(|&i| ProbIouBox::new(&boxes[i].0))
+        .collect();
+    // One padded column per term, so any 8 boxes from `i + 1` on load as one vector.
+    let column = |term: fn(&ProbIouBox) -> f32| {
+        let mut v: Vec<f32> = prepared.iter().map(term).collect();
+        v.resize(n + 8, 0.0);
+        v
+    };
+    let terms: [fn(&ProbIouBox) -> f32; 5] = [|p| p.x, |p| p.y, |p| p.a, |p| p.b, |p| p.c];
+    let [xs, ys, avs, bvs, cvs] = terms.map(column);
+    let lanes = |v: &[f32], j: usize| f32x8::new(std::array::from_fn(|k| v[j + k]));
+
+    let mut keep = vec![];
+    let mut suppressed = vec![false; n];
+    for i in 0..n {
+        if !suppressed[i] {
+            keep.push(order[i]);
+            // Callers cap the result at `max_det`, so suppression past that point only decides
+            // the order of boxes that are dropped. Stopping here is not an approximation.
+            if keep.len() >= max_det {
+                break;
+            }
+        }
+        let box_i = &prepared[i];
+        let class_i = boxes[order[i]].2;
+        let [px, py, pa, pb, pc] = [box_i.x, box_i.y, box_i.a, box_i.b, box_i.c].map(f32x8::splat);
+        for j in (i + 1..n).step_by(8) {
+            let (dx, dy) = (lanes(&xs, j) - px, lanes(&ys, j) - py);
+            let (sa, sb, sc) = (
+                lanes(&avs, j) + pa,
+                lanes(&bvs, j) + pb,
+                lanes(&cvs, j) + pc,
+            );
+            let far = sc.mul_neg_add(sc, sa * sb).simd_ge(f32x8::ONE)
+                & (dx * dx + dy * dy).simd_gt(limit * (sa + sb));
+            let mut near = !far.to_bitmask() & ((1 << (n - j).min(8)) - 1);
+            while near != 0 {
+                let hit = j + near.trailing_zeros() as usize;
+                near &= near - 1;
+                if !suppressed[hit]
+                    && boxes[order[hit]].2 == class_i
+                    && probiou_prepared(box_i, &prepared[hit]) > iou_threshold
+                {
+                    suppressed[hit] = true;
+                }
+            }
+        }
+    }
+    keep
 }
 
 /// Simple pluralization for common COCO class names.
