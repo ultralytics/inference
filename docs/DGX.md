@@ -86,8 +86,9 @@ cargo build --release --features cuda-preprocess
 `ORT_PREFER_DYNAMIC_LINK=1` is required. Without it `ort-sys` attempts a static link and fails with
 `ort-sys could not link to the ONNX Runtime build in ...`.
 
-An ONNX Runtime older than the one `ort` targets still works. `ort` requests API version 17 as a
-minimum, not an exact match, so a 1.24 runtime satisfies a build that targets 1.31.
+An ONNX Runtime older than the one `ort` targets still works, so a 1.24 runtime satisfies a build that
+targets 1.31. The CUDA and TensorRT providers need ONNX Runtime 1.23 or newer, and Blackwell needs 1.24 or newer,
+the first release built for it.
 
 At runtime the CUDA and TensorRT provider libraries need cuDNN 9 and TensorRT 10 on the library
 path. If you do not have them installed system-wide, the `nvidia-cudnn-cu13` and `tensorrt-cu13`

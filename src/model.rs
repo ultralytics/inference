@@ -1721,13 +1721,14 @@ impl YOLOModel {
             .cuda_input
             .as_ref()
             .expect("device_binding invariant: cuda_input.is_some()");
+        // Pinned host memory, so the outputs come back as one DMA instead of a staged copy.
         let cpu_mem = MemoryInfo::new(
-            AllocationDevice::CPU,
-            0,
+            AllocationDevice::CUDA_PINNED,
+            self.cuda_memory()?.device_id(),
             AllocatorType::Device,
-            MemoryType::Default,
+            MemoryType::CPUOutput,
         )
-        .map_err(|e| err("cpu meminfo", e))?;
+        .map_err(|e| err("pinned meminfo", e))?;
         let mut binding = self
             .backend
             .ort()
