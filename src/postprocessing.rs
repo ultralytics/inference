@@ -366,28 +366,6 @@ fn push_keypoints(
     }
 }
 
-/// Return the `(index, score)` of the highest class score. NaN scores (and an empty row) map to
-/// negative infinity before the reduction, so a NaN can never win selection over a real score,
-/// and an all-NaN or empty row scores below any confidence threshold (even `0.0`) rather than
-/// masquerading as a genuine zero-confidence detection.
-fn best_class_score(scores: &ArrayView1<f32>) -> (usize, f32) {
-    scores
-        .iter()
-        .enumerate()
-        .map(|(idx, &score)| {
-            (
-                idx,
-                if score.is_nan() {
-                    f32::NEG_INFINITY
-                } else {
-                    score
-                },
-            )
-        })
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .unwrap_or((0, f32::NEG_INFINITY))
-}
-
 /// Write one `[x1, y1, x2, y2, score, class]` detection row into a `(_, 6)` boxes array.
 #[allow(clippy::cast_precision_loss)]
 fn write_box_row(boxes: &mut Array2<f32>, row: usize, bbox: &[f32; 4], score: f32, class: usize) {
@@ -438,6 +416,76 @@ struct Candidate {
     row: usize,
 }
 
+/// Collect every prediction whose best class score clears the confidence threshold and whose
+/// class passes the class filter, mapping each `(row, score, class)` through `build`. Ties go to
+/// the lowest class and NaN scores never win. The `[features, preds]` layout is scanned one class
+/// plane at a time so the reads stay sequential; `[preds, features]` scans each row in place
+/// without temporary score buffers.
+fn best_scores<T>(
+    output: &[f32],
+    num_classes: usize,
+    row_stride: usize,
+    num_predictions: usize,
+    is_transposed: bool,
+    config: &InferenceConfig,
+    mut build: impl FnMut(usize, f32, usize) -> T,
+) -> Vec<T> {
+    let conf_thresh = config.confidence_threshold;
+    let mut out = Vec::new();
+    if is_transposed {
+        // Layout [pred, feat]: skip each block of 8 classes that has no score above threshold.
+        let conf_v = f32x8::splat(conf_thresh);
+        for (idx, row) in output
+            .chunks_exact(row_stride)
+            .take(num_predictions)
+            .enumerate()
+        {
+            let mut best = conf_thresh;
+            let mut class = 0;
+            let mut scan = |first: usize, scores: &[f32]| {
+                for (i, &s) in scores.iter().enumerate() {
+                    if s > best {
+                        best = s;
+                        class = first + i;
+                    }
+                }
+            };
+            let (blocks, rest) = row[4..4 + num_classes].as_chunks::<8>();
+            for (b, block) in blocks.iter().enumerate() {
+                if f32x8::new(*block).simd_gt(conf_v).any() {
+                    scan(b * 8, block);
+                }
+            }
+            scan(num_classes - rest.len(), rest);
+            if best > conf_thresh && config.keep_class(class) {
+                out.push(build(idx, best, class));
+            }
+        }
+    } else {
+        let mut max_scores = vec![conf_thresh; num_predictions];
+        let mut max_classes = vec![0usize; num_predictions];
+        for c in 0..num_classes {
+            let offset = (4 + c) * num_predictions;
+            for ((best, class), &score) in max_scores
+                .iter_mut()
+                .zip(&mut max_classes)
+                .zip(&output[offset..offset + num_predictions])
+            {
+                if score > *best {
+                    *best = score;
+                    *class = c;
+                }
+            }
+        }
+        for (row, (score, class)) in max_scores.into_iter().zip(max_classes).enumerate() {
+            if score > conf_thresh && config.keep_class(class) {
+                out.push(build(row, score, class));
+            }
+        }
+    }
+    out
+}
+
 /// Optimized detection extraction with SIMD acceleration.
 ///
 /// Each prediction holds `row_stride` features: `[cx, cy, w, h]`, `num_classes` class scores,
@@ -459,89 +507,37 @@ fn extract_detect_boxes(
     config: &InferenceConfig,
 ) -> (Array2<f32>, Vec<usize>) {
     let orig_shape = preprocess.orig_shape;
-    let conf_thresh = config.confidence_threshold;
     let max_det = config.max_det;
     let iou_thresh = config.iou_threshold;
-    let conf_v = f32x8::splat(conf_thresh);
 
-    let mut candidates: Vec<Candidate> = Vec::with_capacity(256);
-    // Keep a row that cleared the threshold when its class passes the filter, reading its
-    // `[cx, cy, w, h]` from the raw layout and scaling it to the original image.
-    let mut push_candidate = |row: usize, score: f32, class: usize| {
-        if !config.keep_class(class) {
-            return;
-        }
-        let at = |k: usize| {
-            if is_transposed {
-                output[row * row_stride + k]
-            } else {
-                output[k * num_predictions + row]
-            }
-        };
-        let bbox = scale_coords(
-            &xywh_to_xyxy(at(0), at(1), at(2), at(3)),
-            preprocess.scale,
-            preprocess.padding,
-        );
-        candidates.push(Candidate {
-            bbox,
-            score,
-            class,
-            row,
-        });
-    };
-
-    // Candidate Extraction
-    if !is_transposed {
-        // Layout [feat, pred] - Cache-friendly linear scan
-        let mut max_scores = vec![conf_thresh; num_predictions];
-        let mut max_classes = vec![0usize; num_predictions];
-
-        for c in 0..num_classes {
-            let offset = (4 + c) * num_predictions;
-            let class_scores = &output[offset..offset + num_predictions];
-            for (idx, &score) in class_scores.iter().enumerate() {
-                if score > max_scores[idx] {
-                    max_scores[idx] = score;
-                    max_classes[idx] = c;
-                }
-            }
-        }
-
-        for (idx, &score) in max_scores.iter().enumerate() {
-            if score > conf_thresh {
-                push_candidate(idx, score, max_classes[idx]);
-            }
-        }
-    } else {
-        // Layout [pred, feat] - Process 8 classes at once
-        for (idx, row) in output
-            .chunks_exact(row_stride)
-            .take(num_predictions)
-            .enumerate()
-        {
-            let mut best_score = conf_thresh;
-            let mut best_class = 0;
-            let mut scan = |first: usize, scores: &[f32]| {
-                for (i, &s) in scores.iter().enumerate() {
-                    if s > best_score {
-                        best_score = s;
-                        best_class = first + i;
-                    }
+    let mut candidates: Vec<Candidate> = best_scores(
+        output,
+        num_classes,
+        row_stride,
+        num_predictions,
+        is_transposed,
+        config,
+        |row, score, class| {
+            let at = |k: usize| {
+                if is_transposed {
+                    output[row * row_stride + k]
+                } else {
+                    output[k * num_predictions + row]
                 }
             };
-            let (blocks, rest) = row[4..4 + num_classes].as_chunks::<8>();
-            for (b, block) in blocks.iter().enumerate() {
-                if f32x8::new(*block).simd_gt(conf_v).any() {
-                    scan(b * 8, block);
-                }
+            let bbox = scale_coords(
+                &xywh_to_xyxy(at(0), at(1), at(2), at(3)),
+                preprocess.scale,
+                preprocess.padding,
+            );
+            Candidate {
+                bbox,
+                score,
+                class,
+                row,
             }
-            scan(num_classes - rest.len(), rest);
-            if best_score > conf_thresh {
-                push_candidate(idx, best_score, best_class);
-            }
-        }
-    }
+        },
+    );
 
     if candidates.is_empty() {
         return (Array2::zeros((0, 6)), Vec::new());
@@ -1330,17 +1326,19 @@ fn postprocess_obb(
     let num_classes = actual_features.saturating_sub(5).max(1);
 
     // Candidates as ([cx, cy, w, h, angle], conf, class); the angle (radians) is the last column.
-    let mut candidates: Vec<([f32; 5], f32, usize)> = Vec::with_capacity(256);
-    for i in 0..num_preds {
-        let (best_class, best_score) =
-            best_class_score(&output_2d.slice(s![i, 4..4 + num_classes]));
-        if best_score <= config.confidence_threshold || !config.keep_class(best_class) {
-            continue;
-        }
-        let row = output_2d.row(i);
-        let [cx, cy, w, h] = scale_xywh(row[0], row[1], row[2], row[3], preprocess);
-        candidates.push(([cx, cy, w, h, row[4 + num_classes]], best_score, best_class));
-    }
+    let candidates: Vec<([f32; 5], f32, usize)> = best_scores(
+        output,
+        num_classes,
+        actual_features,
+        num_preds,
+        is_transposed,
+        config,
+        |i, score, class| {
+            let row = output_2d.row(i);
+            let [cx, cy, w, h] = scale_xywh(row[0], row[1], row[2], row[3], preprocess);
+            ([cx, cy, w, h, row[4 + num_classes]], score, class)
+        },
+    );
 
     // Rotated NMS with ProbIoU (Hellinger distance), since axis-aligned IoU misjudges the
     // overlap of rotated boxes.
@@ -2204,25 +2202,32 @@ mod tests {
     }
 
     #[test]
-    fn test_best_class_score_ignores_nan() {
-        // A NaN score must never win selection: the valid class in the row is kept.
-        let (idx, score) = best_class_score(&ndarray::arr1(&[0.9_f32, f32::NAN]).view());
-        assert_eq!(idx, 0);
-        assert!((score - 0.9).abs() < 1e-6);
-        let (idx, score) = best_class_score(&ndarray::arr1(&[f32::NAN, 0.8_f32]).view());
-        assert_eq!(idx, 1);
-        assert!((score - 0.8).abs() < 1e-6);
-        // All-NaN scores below any threshold (even 0.0), so the row is never emitted.
-        assert!(
-            !best_class_score(&ndarray::arr1(&[f32::NAN, f32::NAN]).view())
-                .1
-                .is_finite()
-        );
-        // Empty scores fall back to class 0 with a rejected (non-finite) score.
-        let empty: ndarray::Array1<f32> = ndarray::arr1(&[]);
-        let (idx, score) = best_class_score(&empty.view());
-        assert_eq!(idx, 0);
-        assert!(!score.is_finite());
+    fn test_best_scores_ignores_nan() {
+        // Four predictions of 10 classes (one full 8-class SIMD block plus a 2-class tail), as
+        // `[feat, pred]` and as `[pred, feat]`: a NaN score never wins, an all-NaN row is never
+        // emitted, and ties go to the lowest class.
+        let config = InferenceConfig::default();
+        let mut scores = [[0.0_f32; 10]; 4];
+        scores[0] = [0.9, f32::NAN, 0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0];
+        scores[1] = [0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, f32::NAN, f32::NAN, 0.8];
+        scores[2] = [f32::NAN; 10];
+        scores[3] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0];
+        let mut planar = vec![0.0; 4 * 4];
+        for c in 0..10 {
+            planar.extend(scores.iter().map(|s| s[c]));
+        }
+        let rows: Vec<f32> = scores
+            .iter()
+            .flat_map(|s| [0.0; 4].into_iter().chain(*s))
+            .collect();
+        for (output, transposed) in [(&planar, false), (&rows, true)] {
+            let found = best_scores(output, 10, 14, 4, transposed, &config, |r, s, c| (r, s, c));
+            assert_eq!(
+                found,
+                [(0, 0.9, 0), (1, 0.8, 9), (3, 0.7, 6)],
+                "transposed: {transposed}"
+            );
+        }
     }
 
     #[test]

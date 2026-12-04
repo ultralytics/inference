@@ -1667,9 +1667,10 @@ impl YOLOModel {
         }
     }
 
-    /// Memory descriptor for the GPU the preprocessor runs on.
+    /// Memory descriptor on the preprocessor's GPU: device memory, or pinned host memory for
+    /// outputs so they copy back as one DMA instead of a staged copy.
     #[cfg(feature = "cuda-preprocess")]
-    fn cuda_memory(&self) -> Result<ort::memory::MemoryInfo<'static>> {
+    fn cuda_memory(&self, pinned: bool) -> Result<ort::memory::MemoryInfo<'static>> {
         use ort::memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType};
 
         let device_id = self
@@ -1677,14 +1678,14 @@ impl YOLOModel {
             .as_ref()
             .expect("cuda_memory invariant: cuda_preprocessor.is_some()")
             .device_id();
+        let (device, mem_type) = if pinned {
+            (AllocationDevice::CUDA_PINNED, MemoryType::CPUOutput)
+        } else {
+            (AllocationDevice::CUDA, MemoryType::Default)
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        MemoryInfo::new(
-            AllocationDevice::CUDA,
-            device_id as i32,
-            AllocatorType::Device,
-            MemoryType::Default,
-        )
-        .map_err(|e| InferenceError::InferenceError(format!("cuda meminfo: {e}")))
+        MemoryInfo::new(device, device_id as i32, AllocatorType::Device, mem_type)
+            .map_err(|e| InferenceError::InferenceError(format!("cuda meminfo: {e}")))
     }
 
     /// Allocate the input on the session's GPU and reuse it until its shape changes.
@@ -1701,7 +1702,7 @@ impl YOLOModel {
         }) {
             return Ok(());
         }
-        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory()?)
+        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory(false)?)
             .map_err(|e| InferenceError::InferenceError(format!("input allocator: {e}")))?;
         let shape = shape_to_usize(shape);
         let input = Tensor::<f32>::new(&allocator, shape)
@@ -1713,21 +1714,13 @@ impl YOLOModel {
     /// Bind the runtime-owned GPU input and every output to host memory.
     #[cfg(feature = "cuda-preprocess")]
     fn device_binding(&self) -> Result<ort::session::IoBinding> {
-        use ort::memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType};
-
         let err =
             |what: &str, e: ort::Error| InferenceError::InferenceError(format!("{what}: {e}"));
         let input = self
             .cuda_input
             .as_ref()
             .expect("device_binding invariant: cuda_input.is_some()");
-        let cpu_mem = MemoryInfo::new(
-            AllocationDevice::CPU,
-            0,
-            AllocatorType::Device,
-            MemoryType::Default,
-        )
-        .map_err(|e| err("cpu meminfo", e))?;
+        let cpu_mem = self.cuda_memory(true)?;
         let mut binding = self
             .backend
             .ort()
@@ -1818,7 +1811,7 @@ impl YOLOModel {
                 )?;
         }
         let mut binding = self.device_binding()?;
-        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory()?)
+        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory(false)?)
             .map_err(|e| err("allocator", e))?;
         let mut outputs = Vec::with_capacity(self.output_names.len());
         for (name, output) in self.output_names.iter().zip(self.backend.ort().outputs()) {

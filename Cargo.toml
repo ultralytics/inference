@@ -9,7 +9,7 @@ default-members = ["."]
 
 [package]
 name = "ultralytics-inference"
-version = "0.0.63"
+version = "0.0.64"
 edition = "2024"
 rust-version = "1.92"
 authors = [
@@ -173,7 +173,8 @@ annotate = ["imageproc", "ab_glyph", "harfrust", "unicode-bidi"]
 cuda = ["ort/cuda"]
 # Also builds `cuda`, which runs what TensorRT cannot, such as the OCR recognizer
 tensorrt = ["cuda", "ort/tensorrt"]
-cuda-preprocess = ["cuda", "tensorrt", "dep:cudarc"]
+# `api-23` lets the host read pinned GPU outputs; the GPU providers already need ONNX Runtime 1.23
+cuda-preprocess = ["cuda", "tensorrt", "dep:cudarc", "ort/api-23"]
 
 # AMD GPU acceleration
 rocm = ["ort/rocm"]
