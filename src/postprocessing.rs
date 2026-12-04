@@ -416,33 +416,37 @@ struct Candidate {
     row: usize,
 }
 
-/// Every prediction whose best class score clears the confidence threshold and whose class
-/// passes the class filter, as `(row, score, class)`. Ties go to the lowest class and NaN
-/// scores never win. The `[features, preds]` layout is scanned one class plane at a time so
-/// the reads stay sequential.
-fn best_scores<'a>(
-    output: &'a [f32],
+/// Collect every prediction whose best class score clears the confidence threshold and whose
+/// class passes the class filter, mapping each `(row, score, class)` through `build`. Ties go to
+/// the lowest class and NaN scores never win. The `[features, preds]` layout is scanned one class
+/// plane at a time so the reads stay sequential; `[preds, features]` scans each row in place
+/// without temporary score buffers.
+fn best_scores<T>(
+    output: &[f32],
     num_classes: usize,
     row_stride: usize,
     num_predictions: usize,
     is_transposed: bool,
-    config: &'a InferenceConfig,
-) -> impl Iterator<Item = (usize, f32, usize)> + 'a {
+    config: &InferenceConfig,
+    mut build: impl FnMut(usize, f32, usize) -> T,
+) -> Vec<T> {
     let conf_thresh = config.confidence_threshold;
-    let mut max_scores = vec![conf_thresh; num_predictions];
-    let mut max_classes = vec![0usize; num_predictions];
+    let mut out = Vec::new();
     if is_transposed {
         // Layout [pred, feat]: skip each block of 8 classes that has no score above threshold.
         let conf_v = f32x8::splat(conf_thresh);
-        for (row, (best, class)) in output
+        for (idx, row) in output
             .chunks_exact(row_stride)
-            .zip(max_scores.iter_mut().zip(&mut max_classes))
+            .take(num_predictions)
+            .enumerate()
         {
+            let mut best = conf_thresh;
+            let mut class = 0;
             let mut scan = |first: usize, scores: &[f32]| {
                 for (i, &s) in scores.iter().enumerate() {
-                    if s > *best {
-                        *best = s;
-                        *class = first + i;
+                    if s > best {
+                        best = s;
+                        class = first + i;
                     }
                 }
             };
@@ -453,8 +457,13 @@ fn best_scores<'a>(
                 }
             }
             scan(num_classes - rest.len(), rest);
+            if best > conf_thresh && config.keep_class(class) {
+                out.push(build(idx, best, class));
+            }
         }
     } else {
+        let mut max_scores = vec![conf_thresh; num_predictions];
+        let mut max_classes = vec![0usize; num_predictions];
         for c in 0..num_classes {
             let offset = (4 + c) * num_predictions;
             for ((best, class), &score) in max_scores
@@ -468,13 +477,13 @@ fn best_scores<'a>(
                 }
             }
         }
+        for (row, (score, class)) in max_scores.into_iter().zip(max_classes).enumerate() {
+            if score > conf_thresh && config.keep_class(class) {
+                out.push(build(row, score, class));
+            }
+        }
     }
-    max_scores
-        .into_iter()
-        .zip(max_classes)
-        .enumerate()
-        .filter(move |&(_, (score, class))| score > conf_thresh && config.keep_class(class))
-        .map(|(row, (score, class))| (row, score, class))
+    out
 }
 
 /// Optimized detection extraction with SIMD acceleration.
@@ -508,28 +517,27 @@ fn extract_detect_boxes(
         num_predictions,
         is_transposed,
         config,
-    )
-    .map(|(row, score, class)| {
-        let at = |k: usize| {
-            if is_transposed {
-                output[row * row_stride + k]
-            } else {
-                output[k * num_predictions + row]
+        |row, score, class| {
+            let at = |k: usize| {
+                if is_transposed {
+                    output[row * row_stride + k]
+                } else {
+                    output[k * num_predictions + row]
+                }
+            };
+            let bbox = scale_coords(
+                &xywh_to_xyxy(at(0), at(1), at(2), at(3)),
+                preprocess.scale,
+                preprocess.padding,
+            );
+            Candidate {
+                bbox,
+                score,
+                class,
+                row,
             }
-        };
-        let bbox = scale_coords(
-            &xywh_to_xyxy(at(0), at(1), at(2), at(3)),
-            preprocess.scale,
-            preprocess.padding,
-        );
-        Candidate {
-            bbox,
-            score,
-            class,
-            row,
-        }
-    })
-    .collect();
+        },
+    );
 
     if candidates.is_empty() {
         return (Array2::zeros((0, 6)), Vec::new());
@@ -1325,13 +1333,12 @@ fn postprocess_obb(
         num_preds,
         is_transposed,
         config,
-    )
-    .map(|(i, score, class)| {
-        let row = output_2d.row(i);
-        let [cx, cy, w, h] = scale_xywh(row[0], row[1], row[2], row[3], preprocess);
-        ([cx, cy, w, h, row[4 + num_classes]], score, class)
-    })
-    .collect();
+        |i, score, class| {
+            let row = output_2d.row(i);
+            let [cx, cy, w, h] = scale_xywh(row[0], row[1], row[2], row[3], preprocess);
+            ([cx, cy, w, h, row[4 + num_classes]], score, class)
+        },
+    );
 
     // Rotated NMS with ProbIoU (Hellinger distance), since axis-aligned IoU misjudges the
     // overlap of rotated boxes.
@@ -2196,22 +2203,28 @@ mod tests {
 
     #[test]
     fn test_best_scores_ignores_nan() {
-        // Three predictions of two classes, as `[feat, pred]` and as `[pred, feat]`: a NaN
-        // score never wins, and an all-NaN row is never emitted.
+        // Four predictions of 10 classes (one full 8-class SIMD block plus a 2-class tail), as
+        // `[feat, pred]` and as `[pred, feat]`: a NaN score never wins, an all-NaN row is never
+        // emitted, and ties go to the lowest class.
         let config = InferenceConfig::default();
-        let scores = [[0.9, f32::NAN], [f32::NAN, 0.8], [f32::NAN, f32::NAN]];
-        let mut planar = vec![0.0; 4 * 3];
-        planar.extend(scores.iter().map(|s| s[0]));
-        planar.extend(scores.iter().map(|s| s[1]));
+        let mut scores = [[0.0_f32; 10]; 4];
+        scores[0] = [0.9, f32::NAN, 0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0];
+        scores[1] = [0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, f32::NAN, f32::NAN, 0.8];
+        scores[2] = [f32::NAN; 10];
+        scores[3] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0];
+        let mut planar = vec![0.0; 4 * 4];
+        for c in 0..10 {
+            planar.extend(scores.iter().map(|s| s[c]));
+        }
         let rows: Vec<f32> = scores
             .iter()
-            .flat_map(|s| [0.0, 0.0, 0.0, 0.0, s[0], s[1]])
+            .flat_map(|s| [0.0; 4].into_iter().chain(*s))
             .collect();
         for (output, transposed) in [(&planar, false), (&rows, true)] {
-            let found: Vec<_> = best_scores(output, 2, 6, 3, transposed, &config).collect();
+            let found = best_scores(output, 10, 14, 4, transposed, &config, |r, s, c| (r, s, c));
             assert_eq!(
                 found,
-                [(0, 0.9, 0), (1, 0.8, 1)],
+                [(0, 0.9, 0), (1, 0.8, 9), (3, 0.7, 6)],
                 "transposed: {transposed}"
             );
         }

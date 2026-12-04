@@ -486,6 +486,54 @@ mod tests {
             ([7.0, 5.0, 4.0, 2.0, 0.0], 0.7, 0),
         ];
         assert_eq!(nms_rotated_per_class(&chain, 0.5, usize::MAX), vec![0]);
+
+        // More than 8 boxes spanning full SIMD chunks and a partial tail, with distant (`far`),
+        // overlapping, tiny (`det < 1`), rotated, and multi-class pairs: matches brute-force
+        // Fast-NMS at both standard and >= 0.99 thresholds, and respects `max_det`.
+        let mixed: Vec<([f32; 5], f32, usize)> = vec![
+            ([10.0, 10.0, 20.0, 10.0, 0.3], 0.95, 0),
+            ([11.0, 10.5, 20.0, 10.0, 0.35], 0.90, 0), // overlaps 0
+            ([500.0, 500.0, 20.0, 10.0, 0.0], 0.88, 0), // distant from 0
+            ([10.0, 10.0, 20.0, 10.0, 0.3], 0.85, 1),  // different class
+            ([200.0, 200.0, 1.0, 1.0, 0.2], 0.82, 0),  // tiny (det < 1)
+            ([200.1, 200.1, 1.0, 1.0, 0.2], 0.80, 0),  // overlaps tiny
+            ([501.0, 500.0, 20.0, 10.0, 0.05], 0.78, 0), // overlaps 2
+            ([900.0, 100.0, 30.0, 15.0, 1.1], 0.75, 0),
+            ([1200.0, 800.0, 25.0, 12.0, 0.5], 0.72, 1),
+            ([1201.0, 800.5, 25.0, 12.0, 0.5], 0.70, 1), // overlaps 8
+            ([300.0, 900.0, 40.0, 10.0, -0.7], 0.65, 0),
+            ([700.0, 700.0, 15.0, 15.0, 0.0], 0.60, 0),
+            ([702.0, 700.0, 15.0, 15.0, 0.0], 0.55, 0), // overlaps 11
+        ];
+        let brute_force = |iou_thresh: f32, max_det: usize| {
+            let order = score_order(&mixed);
+            let mut keep = vec![];
+            let mut sup = vec![false; mixed.len()];
+            for (pos, &i) in order.iter().enumerate() {
+                if !sup[i] {
+                    keep.push(i);
+                    if keep.len() >= max_det {
+                        break;
+                    }
+                }
+                for &j in &order[pos + 1..] {
+                    if !sup[j]
+                        && mixed[j].2 == mixed[i].2
+                        && calculate_probiou(&mixed[i].0, &mixed[j].0) > iou_thresh
+                    {
+                        sup[j] = true;
+                    }
+                }
+            }
+            keep
+        };
+        for (thresh, cap) in [(0.5, usize::MAX), (0.995, usize::MAX), (0.5, 2)] {
+            assert_eq!(
+                nms_rotated_per_class(&mixed, thresh, cap),
+                brute_force(thresh, cap),
+                "thresh={thresh}, cap={cap}"
+            );
+        }
     }
 
     #[test]
