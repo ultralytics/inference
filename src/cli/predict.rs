@@ -777,7 +777,7 @@ mod tests {
             rect: InferenceConfig::DEFAULT_RECT,
             tile: None,
             tile_overlap: InferenceConfig::DEFAULT_TILE_OVERLAP,
-            retina_masks: false,
+            retina_masks: true,
             ocr: None,
             batch: 1,
             quantize: InferenceConfig::DEFAULT_QUANTIZE,
