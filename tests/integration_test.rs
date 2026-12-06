@@ -459,8 +459,7 @@ fn test_tracked_masks_fit_their_boxes() {
     // 642 px wide, so the letterbox padding is no multiple of the mask stride and the prototypes
     // are upsampled before cropping.
     let frame = bus_window(&image::open(BUS).unwrap(), Some(0), 642);
-    let cfg = InferenceConfig::new().with_retina_masks(true);
-    let mut seg = YOLOModel::load_with_config("yolo26n-seg.onnx", cfg).unwrap();
+    let mut seg = YOLOModel::load("yolo26n-seg.onnx").unwrap();
     // A first ByteTrack frame shows every detection with its own box.
     let tracked = seg
         .track_image(&frame, String::new(), "bytetrack")

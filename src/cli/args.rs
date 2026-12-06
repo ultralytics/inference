@@ -123,7 +123,7 @@ pub struct PredictArgs {
     pub tile_overlap: f32,
 
     /// Build segmentation masks at the original image size
-    #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true", action = clap::ArgAction::Set)]
+    #[arg(long, default_value_t = InferenceConfig::default().retina_masks, num_args = 0..=1, default_missing_value = "true", action = clap::ArgAction::Set)]
     pub retina_masks: bool,
 
     /// Read the text in each box, oriented box or mask with this `PaddleOCR` recognizer (bare `--ocr`
