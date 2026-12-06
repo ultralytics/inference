@@ -211,7 +211,7 @@ impl InferenceConfig {
     /// Default `IoU` threshold for NMS (0.0 to 1.0).
     pub const DEFAULT_IOU: f32 = 0.5;
     /// Default maximum number of detections per image.
-    pub const DEFAULT_MAX_DET: usize = 300;
+    pub const DEFAULT_MAX_DET: usize = 1000;
     /// Default inference precision. `None` uses the model's native precision.
     pub const DEFAULT_QUANTIZE: Option<Quantization> = None;
     /// Legacy default retained for source compatibility.
@@ -576,7 +576,7 @@ mod tests {
         let config = InferenceConfig::default();
         assert!((config.confidence_threshold - InferenceConfig::DEFAULT_CONF).abs() < f32::EPSILON);
         assert!((config.iou_threshold - InferenceConfig::DEFAULT_IOU).abs() < f32::EPSILON);
-        assert_eq!(config.max_det, 300);
+        assert_eq!(config.max_det, 1000);
         assert_eq!(config.tile, None);
         assert!(config.retina_masks);
         assert!(!config.clone().with_retina_masks(false).retina_masks);
