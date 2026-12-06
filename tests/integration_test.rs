@@ -494,7 +494,8 @@ fn test_tracked_masks_fit_their_boxes() {
         }
     }
 
-    let mut seg = YOLOModel::load("yolo26n-seg.onnx").unwrap();
+    let cfg = InferenceConfig::new().with_retina_masks(false);
+    let mut seg = YOLOModel::load_with_config("yolo26n-seg.onnx", cfg).unwrap();
     let result = seg.predict_image(&frame, String::new()).unwrap().remove(0);
     let masks = &result.masks.as_ref().unwrap().data;
     let (count, mask_h, mask_w) = masks.dim();

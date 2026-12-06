@@ -20,7 +20,7 @@ use clap::{Args, Parser, Subcommand};
     --rect [<BOOL>]        Enable rectangular inference (minimal padding) [default: true]
     --tile [<TILE>]        Tile size for overlapping-window inference (bare uses --imgsz)
     --tile-overlap <FRAC>  Fraction of each tile shared with its neighbor [default: 0.2]
-    --retina-masks         Build segmentation masks at the original image size [default: true]
+    --retina-masks [<BOOL>] Build segmentation masks at the original image size [default: true]
     --ocr [<RECOGNIZER>]   Read the text in each detection with PaddleOCR [default model: yolo26n-text]
                            Bare uses PP-OCRv6, or name a language model like korean_PP-OCRv5_mobile_rec
     --batch <BATCH>        Batch size for inference [default: 1]
