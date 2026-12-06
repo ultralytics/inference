@@ -574,7 +574,7 @@ fn extract_detect_boxes(
     }
 
     let mut suppressed = vec![false; n];
-    let mut keep = Vec::with_capacity(max_det);
+    let mut keep = Vec::with_capacity(n.min(max_det));
     let iou_v = f32x8::splat(iou_thresh);
     for i in 0..n {
         if keep.len() >= max_det {
