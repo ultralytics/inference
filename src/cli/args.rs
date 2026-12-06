@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
     --source, -s <SOURCE>  Input source (image, directory, glob, video, webcam, or URL)
     --conf <CONF>          Confidence threshold [default: 0.25, 0.1 for track]
     --iou <IOU>            IoU threshold for NMS [default: 0.5]
-    --max-det <MAX_DET>    Maximum number of detections [default: 300]
+    --max-det <MAX_DET>    Maximum number of detections [default: 1000]
     --imgsz <IMGSZ>        Inference image size [default: model metadata]
     --rect [<BOOL>]        Enable rectangular inference (minimal padding) [default: true]
     --tile [<TILE>]        Tile size for overlapping-window inference (bare uses --imgsz)
@@ -261,7 +261,7 @@ mod tests {
         assert!((predict_args.conf - InferenceConfig::DEFAULT_CONF).abs() < f32::EPSILON);
         assert!((predict_args.iou - InferenceConfig::DEFAULT_IOU).abs() < f32::EPSILON);
         assert!(predict_args.rect);
-        assert_eq!(predict_args.max_det, 300);
+        assert_eq!(predict_args.max_det, 1000);
         assert_eq!(predict_args.quantize, InferenceConfig::DEFAULT_QUANTIZE);
         assert!(!predict_args.half);
         assert!(predict_args.verbose);

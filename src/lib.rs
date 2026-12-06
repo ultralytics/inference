@@ -137,7 +137,7 @@
 //! | `--source` | `-s` | Input source (image, directory, glob, video, webcam index, or URL) | Task-dependent sample assets |
 //! | `--conf` | | Confidence threshold | `0.25` (`0.1` for `track`) |
 //! | `--iou` | | `IoU` threshold for NMS | `0.5` |
-//! | `--max-det` | | Maximum number of detections | `300` |
+//! | `--max-det` | | Maximum number of detections | `1000` |
 //! | `--imgsz` | | Inference image size | Model metadata |
 //! | `--rect [<BOOL>]` | | Enable rectangular inference (minimal padding) | `true` |
 //! | `--tile [<TILE>]` | | Tile size for overlapping-window inference; bare `--tile` uses `--imgsz` | off |
@@ -298,7 +298,7 @@
 //! let config = InferenceConfig::new()
 //!     .with_confidence(0.5)    // Confidence threshold
 //!     .with_iou(0.45)          // NMS IoU threshold
-//!     .with_max_det(300) // Max detections per image
+//!     .with_max_det(1000) // Max detections per image
 //!     .with_imgsz(640, 640)    // Input image size
 //!     .with_tile(640);         // Overlapping 640 pixel windows for large images
 //! ```

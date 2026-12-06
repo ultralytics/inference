@@ -320,7 +320,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 | `--source`               | `-s`  | Input source (image, directory, glob, video, webcam index, or URL)                                                                                                                                    | Task-dependent Ultralytics URL assets                                        |
 | `--conf`                 |       | Confidence threshold                                                                                                                                                                                  | `0.25` (`0.1` for `track`)                                                   |
 | `--iou`                  |       | IoU threshold for NMS                                                                                                                                                                                 | `0.5`                                                                        |
-| `--max-det`              |       | Maximum number of detections                                                                                                                                                                          | `300`                                                                        |
+| `--max-det`              |       | Maximum number of detections                                                                                                                                                                          | `1000`                                                                       |
 | `--imgsz`                |       | Inference image size                                                                                                                                                                                  | model metadata                                                               |
 | `--rect [<BOOL>]`        |       | Enable rectangular inference (minimal padding)                                                                                                                                                        | `true`                                                                       |
 | `--tile [<TILE>]`        |       | Tile size for overlapping-window inference; bare `--tile` uses `--imgsz`                                                                                                                              | off                                                                          |
@@ -448,7 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = InferenceConfig::new()
         .with_confidence(0.5)
         .with_iou(0.45)
-        .with_max_det(300);
+        .with_max_det(1000);
 
     let mut model = YOLOModel::load_with_config("yolo26n.onnx", config)?;
     let results = model.predict("image.jpg")?;
