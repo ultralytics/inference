@@ -315,7 +315,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 | `--source`               | `-s` | 输入源（图片、目录、glob、视频、摄像头索引或 URL）                                                                                                                    | 与任务相关的 Ultralytics URL 资源                               |
 | `--conf`                 |      | 置信度阈值                                                                                                                                                            | `0.25`（`track` 为 `0.1`）                                      |
 | `--iou`                  |      | NMS IoU 阈值                                                                                                                                                          | `0.5`                                                           |
-| `--max-det`              |      | 最大检测数量                                                                                                                                                          | `300`                                                           |
+| `--max-det`              |      | 最大检测数量                                                                                                                                                          | `1000`                                                          |
 | `--imgsz`                |      | 推理图片尺寸                                                                                                                                                          | 模型元数据                                                      |
 | `--rect [<BOOL>]`        |      | 启用矩形推理（最小填充）                                                                                                                                              | `true`                                                          |
 | `--tile [<TILE>]`        |      | 切片推理的窗口尺寸，窗口互相重叠；不带值的 `--tile` 使用 `--imgsz`                                                                                                    | 关闭                                                            |
@@ -443,7 +443,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = InferenceConfig::new()
         .with_confidence(0.5)
         .with_iou(0.45)
-        .with_max_det(300);
+        .with_max_det(1000);
 
     let mut model = YOLOModel::load_with_config("yolo26n.onnx", config)?;
     let results = model.predict("image.jpg")?;
