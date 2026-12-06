@@ -154,7 +154,7 @@ pub struct InferenceConfig {
     /// in `[0, 1)`. Defaults to `0.2`.
     pub tile_overlap: f32,
     /// Whether to build segmentation masks at the original image size like the Ultralytics
-    /// `retina_masks` argument, instead of the model input size. Defaults to `false`. Tiling and
+    /// `retina_masks` argument, instead of the model input size. Defaults to `true`. Tiling and
     /// streamed masks always use the original size.
     pub retina_masks: bool,
     /// Class IDs to filter predictions. If `None`, all classes are returned.
@@ -194,7 +194,7 @@ impl Default for InferenceConfig {
             rect: Self::DEFAULT_RECT,
             tile: None,
             tile_overlap: Self::DEFAULT_TILE_OVERLAP,
-            retina_masks: false,
+            retina_masks: true,
             classes: None,
             cuda_preprocess: Self::DEFAULT_CUDA_PREPROCESS,
             cuda_memory_limit: None,
@@ -578,8 +578,8 @@ mod tests {
         assert!((config.iou_threshold - InferenceConfig::DEFAULT_IOU).abs() < f32::EPSILON);
         assert_eq!(config.max_det, 1000);
         assert_eq!(config.tile, None);
-        assert!(!config.retina_masks);
-        assert!(config.clone().with_retina_masks(true).retina_masks);
+        assert!(config.retina_masks);
+        assert!(!config.clone().with_retina_masks(false).retina_masks);
         assert_eq!(config.with_tile(0).tile, Some(0));
     }
 
