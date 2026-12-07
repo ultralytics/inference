@@ -28,7 +28,9 @@ const VIDEO_EXTENSIONS: [&str; 12] = [
 
 /// Open and decode the image file at `path`.
 pub(crate) fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
-    decode_image(ImageReader::open(path)?)
+    let reader = ImageReader::open(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{e}{}", missing_path_hint(path))))?;
+    decode_image(reader)
 }
 
 /// Check if a path is an image file based on extension.
@@ -92,6 +94,25 @@ impl Source {
         // Remove query parameters if present
         is_image_file(Path::new(url.split('?').next().unwrap_or(url)))
     }
+}
+
+/// Name the first part of a missing `path` that does not exist, or nothing if `path` exists.
+fn missing_path_hint(path: &Path) -> String {
+    if path.exists() {
+        return String::new();
+    }
+    path.ancestors()
+        .skip(1)
+        .find(|p| p.is_dir())
+        .and_then(|dir| {
+            let name = path.strip_prefix(dir).ok()?.components().next()?;
+            Some(format!(
+                ". '{}' exists but has no '{}'",
+                dir.display(),
+                name.as_os_str().to_string_lossy()
+            ))
+        })
+        .unwrap_or_default()
 }
 
 /// Convert from a string path to Source.
@@ -733,8 +754,13 @@ impl SourceIterator {
                 }
                 Err(e) => {
                     self.video_init_failed = true;
+                    let hint = if url.starts_with("http") {
+                        ". Pass a stream or a direct link to an image or video file, not a web page"
+                    } else {
+                        ""
+                    };
                     return Some(Err(InferenceError::VideoError(format!(
-                        "Failed to create decoder: {e}"
+                        "Failed to create decoder: {e}{hint}"
                     ))));
                 }
             }
