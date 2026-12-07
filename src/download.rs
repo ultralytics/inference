@@ -224,6 +224,9 @@ pub(crate) fn part_path(dest: &Path) -> PathBuf {
 #[allow(clippy::too_many_lines, clippy::large_stack_arrays)]
 pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
     let mut last_err = InferenceError::ModelLoadError(String::new());
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
 
     for attempt in 1..=MAX_RETRIES {
         // An error paired with whether retrying the download could help.
