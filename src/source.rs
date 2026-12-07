@@ -101,6 +101,7 @@ fn missing_path_hint(path: &Path) -> String {
     if path.exists() {
         return String::new();
     }
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     path.ancestors()
         .skip(1)
         .find(|p| p.is_dir())
@@ -832,6 +833,7 @@ impl Iterator for SourceIterator {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
