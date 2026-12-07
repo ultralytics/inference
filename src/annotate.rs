@@ -106,12 +106,6 @@ pub fn check_font(font: &str) -> Option<PathBuf> {
         return Some(font_path);
     }
 
-    // Create config directory if it doesn't exist
-    if let Err(e) = fs::create_dir_all(font_path.parent()?) {
-        eprintln!("Failed to create config directory: {e}");
-        return None;
-    }
-
     let url = format!("{ASSETS_URL}/{}", font_path.file_name()?.to_string_lossy());
     if let Err(e) = crate::download::download_file(&url, &font_path) {
         eprintln!("Failed to download font: {e}");
