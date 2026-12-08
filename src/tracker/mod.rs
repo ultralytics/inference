@@ -389,9 +389,7 @@ impl Tracker {
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
     /// seconds into frames, as 1/30 s apart until it is set, or when `fps` is not positive.
     pub fn set_fps(&mut self, fps: f32) {
-        if fps > 0.0 {
-            self.frame_dt = 1.0 / f64::from(fps);
-        }
+        self.frame_dt = 1.0 / f64::from(if fps > 0.0 { fps } else { 30.0 });
     }
 
     /// Mark the source as still images, where `Ultralytics Tracker` keeps the detections without
@@ -700,6 +698,8 @@ mod tests {
         assert!(slow.frame_dt > fast.frame_dt * 3.9);
         fast.reset();
         assert!((fast.frame_dt - 1.0 / 60.0).abs() < 1e-12);
+        fast.set_fps(0.0);
+        assert!((fast.frame_dt - 1.0 / 30.0).abs() < 1e-12);
     }
 
     #[test]
