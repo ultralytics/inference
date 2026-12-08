@@ -270,10 +270,10 @@ impl UltralyticsTracker {
             d.low = [0, 1].map(|i| (d.b[i] / border[i]).clamp(0.0, 1.0));
             d.high = [0, 1].map(|i| (([w, h][i] - d.b[2 + i]) / border[i]).clamp(0.0, 1.0));
         }
-        let covers: Vec<(usize, V2, V2)> = (0..dets.len())
-            .filter_map(|i| {
+        let covers: Vec<(V2, V2)> = (0..dets.len())
+            .map(|i| {
                 let a = &dets[i];
-                let (mut occ_low, mut occ_high, mut any) = ([0.0_f64; 2], [0.0_f64; 2], false);
+                let (mut occ_low, mut occ_high) = ([0.0_f64; 2], [0.0_f64; 2]);
                 for (j, o) in dets.iter().enumerate() {
                     // A weak foreground cue: an overlapping box that ends lower.
                     let dx = (a.b[2].min(o.b[2]) - a.b[0].max(o.b[0])).max(0.0);
@@ -286,7 +286,6 @@ impl UltralyticsTracker {
                     {
                         continue;
                     }
-                    any = true;
                     let cover = [(dy / a.size[1]).min(1.0), (dx / a.size[0]).min(1.0)];
                     for k in 0..2 {
                         if o.b[k] <= a.b[k] && o.b[2 + k] > a.b[k] {
@@ -297,13 +296,13 @@ impl UltralyticsTracker {
                         }
                     }
                 }
-                any.then_some((i, occ_low, occ_high))
+                (occ_low, occ_high)
             })
             .collect();
-        for (i, occ_low, occ_high) in covers {
+        for (d, (occ_low, occ_high)) in dets.iter_mut().zip(covers) {
             for k in 0..2 {
-                dets[i].low[k] *= 1.0 - occ_low[k];
-                dets[i].high[k] *= 1.0 - occ_high[k];
+                d.low[k] *= 1.0 - occ_low[k];
+                d.high[k] *= 1.0 - occ_high[k];
             }
         }
     }
