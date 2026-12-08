@@ -142,7 +142,7 @@ frame();
   boxes can keep a track alive. A new track needs a box above the tracker's `new_track_thresh`: `0.25`, or `0.3` for
   `deepocsort.yaml`, `0.55` for `ultralytics-tracker.yaml` and `0.7` for `tracktrack.yaml`.
 - Only boxes that belong to a track are returned, except that a frame with no track to show keeps its boxes without
-  `id`, as in Ultralytics. `obb` gets `id` the same way, and segmentation masks and pose
+  `id`, as in Ultralytics (`ultralytics-tracker.yaml` returns none until a track is confirmed). `obb` gets `id` the same way, and segmentation masks and pose
   keypoints follow the kept boxes.
 - `model.resetTracker()` forgets every track. Call it before a new video, and between unrelated images: a single image
   works too, but on its own it only numbers the objects `1..N`.
