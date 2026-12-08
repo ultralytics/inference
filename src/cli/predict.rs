@@ -568,7 +568,7 @@ impl SourceTracker {
     ) -> Vec<Results> {
         if self.source.as_deref() != Some(source) {
             self.tracker.reset();
-            self.tracker.set_fps(fps.unwrap_or(0.0));
+            self.tracker.set_fps(fps);
             self.source = Some(source.to_owned());
         }
         let loose = results.drain(1..).next();

@@ -332,6 +332,7 @@ pub struct Tracker {
     reid: Option<Embed>,
     ultralytics: ultralytics_tracker::UltralyticsTracker,
     frame_dt: f64,
+    still: bool,
 }
 
 impl Tracker {
@@ -373,21 +374,25 @@ impl Tracker {
             reid,
             ultralytics: ultralytics_tracker::UltralyticsTracker::new(),
             frame_dt: 1.0 / 30.0,
+            still: false,
         }
     }
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let reid = self.reid.take();
-        let dt = self.frame_dt;
+        let (dt, still) = (self.frame_dt, self.still);
         *self = Self::with_reid(self.config.clone(), reid);
-        self.frame_dt = dt;
+        (self.frame_dt, self.still) = (dt, still);
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
-    /// seconds into frames. Frames are 1/30 s apart until it is set, or when `fps` is not positive.
-    pub fn set_fps(&mut self, fps: f32) {
-        if fps > 0.0 {
+    /// seconds into frames, as 1/30 s apart until it is set. `None` means still images, where
+    /// `Ultralytics Tracker` keeps the detections without ids when it has no track to show, as
+    /// Ultralytics does for images that do not persist.
+    pub fn set_fps(&mut self, fps: Option<f32>) {
+        self.still = fps.is_none();
+        if let Some(fps) = fps.filter(|f| *f > 0.0) {
             self.frame_dt = 1.0 / f64::from(fps);
         }
     }
@@ -405,8 +410,9 @@ impl Tracker {
     ///
     /// Keeps the shown tracks of `result` in track order, with their Kalman filter boxes
     /// clipped to the image and their track ids. New tracks show once confirmed. A frame with no
-    /// track to show keeps its detections without ids, as in Ultralytics, and results of
-    /// semantic segmentation, depth or classification are left as they are.
+    /// track to show keeps its detections without ids, as in Ultralytics (`Ultralytics Tracker`
+    /// only for still images, see [`Tracker::set_fps`]), and results of semantic segmentation,
+    /// depth or classification are left as they are.
     ///
     /// `loose` is the same frame postprocessed with the NMS `IoU` of [`Tracker::loose_iou`], from
     /// which `TrackTrack` also matches the boxes the NMS dropped, as Ultralytics does for NMS
@@ -440,7 +446,7 @@ impl Tracker {
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
         if kind == TrackerType::UltralyticsTracker {
-            return Ok(Some(self.step_ultralytics(result, &rows, warp)));
+            return Ok(self.step_ultralytics(result, &rows, warp));
         }
 
         // High and low score rows; `TrackTrack` keeps degenerate boxes, the others drop them
@@ -523,7 +529,7 @@ impl Tracker {
         result: &mut Results,
         rows: &[Row],
         warp: Option<Warp>,
-    ) -> Vec<usize> {
+    ) -> Option<Vec<usize>> {
         let boxes = xyxy_rows(result);
         let conf: Vec<f32> = rows.iter().map(|r| r.2).collect();
         let cls: Vec<f32> = rows.iter().map(|r| r.3).collect();
@@ -541,6 +547,9 @@ impl Tracker {
             self.frame_dt,
             limits,
         );
+        if hits.is_empty() && self.still {
+            return None;
+        }
         let shown: Vec<Shown> = hits
             .iter()
             .map(|h| {
@@ -559,7 +568,7 @@ impl Tracker {
                 }
             })
             .collect();
-        show(result, &shown)
+        Some(show(result, &shown))
     }
 
     /// One arena of the tracked tracks, the lost tracks and `dets`, with the first two counts.
@@ -669,11 +678,22 @@ mod tests {
     }
 
     #[test]
+    fn test_ultralytics_tracker_keeps_still_image_detections_without_a_track() {
+        for (fps, kept) in [(None, 1), (Some(30.0), 0)] {
+            let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+            tracker.set_fps(fps);
+            let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.3, 0.0]]);
+            tracker.update(&mut r, None).unwrap();
+            assert_eq!(r.boxes.unwrap().len(), kept);
+        }
+    }
+
+    #[test]
     fn test_ultralytics_tracker_ages_by_the_source_frame_rate() {
         let mut slow = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         let mut fast = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        slow.set_fps(15.0);
-        fast.set_fps(60.0);
+        slow.set_fps(Some(15.0));
+        fast.set_fps(Some(60.0));
         assert!(slow.frame_dt > fast.frame_dt * 3.9);
         fast.reset();
         assert!((fast.frame_dt - 1.0 / 60.0).abs() < 1e-12);
