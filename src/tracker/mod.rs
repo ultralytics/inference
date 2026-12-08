@@ -332,6 +332,7 @@ pub struct Tracker {
     reid: Option<Embed>,
     ultralytics: ultralytics_tracker::UltralyticsTracker,
     frame_dt: f64,
+    gap: f64,
     still: bool,
 }
 
@@ -374,6 +375,7 @@ impl Tracker {
             reid,
             ultralytics: ultralytics_tracker::UltralyticsTracker::new(),
             frame_dt: 1.0 / 30.0,
+            gap: 1.0,
             still: false,
         }
     }
@@ -390,6 +392,12 @@ impl Tracker {
     /// seconds into frames, as 1/30 s apart until it is set, or when `fps` is not positive.
     pub fn set_fps(&mut self, fps: f32) {
         self.frame_dt = 1.0 / f64::from(if fps > 0.0 { fps } else { 30.0 });
+    }
+
+    /// Set the source frames since the previous update, which a webcam skips when inference is
+    /// slower than capture, so `Ultralytics Tracker` advances by the elapsed time. At least 1.
+    pub fn set_gap(&mut self, frames: usize) {
+        self.gap = frames.max(1) as f64;
     }
 
     /// Mark the source as still images, where `Ultralytics Tracker` keeps the detections without
@@ -557,7 +565,7 @@ impl Tracker {
             (&boxes, &conf, &cls),
             (result.orig_shape.0 as usize, result.orig_shape.1 as usize),
             &warp,
-            self.frame_dt,
+            self.frame_dt * self.gap,
             limits,
         );
         if hits.is_empty() && self.still {
@@ -699,6 +707,15 @@ mod tests {
             tracker.update(&mut r, None).unwrap();
             assert_eq!(r.boxes.unwrap().len(), kept);
         }
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_advances_by_the_skipped_frames() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        tracker.set_gap(0);
+        assert!((tracker.gap - 1.0).abs() < 1e-12);
+        tracker.set_gap(4);
+        assert!((tracker.frame_dt * tracker.gap - 4.0 / 30.0).abs() < 1e-12);
     }
 
     #[test]

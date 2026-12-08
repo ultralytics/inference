@@ -320,7 +320,9 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                 {
                     #[cfg(feature = "track")]
                     let results = match &mut tracker {
-                        Some(t) => t.update(image_path, (meta.fps, !is_video), results),
+                        Some(t) => {
+                            t.update(image_path, (meta.fps, !is_video, meta.frame_idx), results)
+                        }
                         None => results,
                     };
                     for result in results {
@@ -532,6 +534,8 @@ struct SourceTracker {
     tracker: crate::tracker::Tracker,
     /// The video or image the tracks belong to.
     source: Option<String>,
+    /// The index of the last frame tracked, to count the frames a webcam skipped.
+    frame_idx: usize,
 }
 
 #[cfg(feature = "track")]
@@ -556,6 +560,7 @@ impl SourceTracker {
         Self {
             tracker,
             source: None,
+            frame_idx: 0,
         }
     }
 
@@ -563,15 +568,19 @@ impl SourceTracker {
     fn update(
         &mut self,
         source: &str,
-        (fps, still): (Option<f32>, bool),
+        (fps, still, frame_idx): (Option<f32>, bool, usize),
         mut results: Vec<Results>,
     ) -> Vec<Results> {
-        if self.source.as_deref() != Some(source) {
+        if self.source.as_deref() == Some(source) {
+            self.tracker
+                .set_gap(frame_idx.saturating_sub(self.frame_idx));
+        } else {
             self.tracker.reset();
             self.tracker.set_fps(fps.unwrap_or(0.0));
             self.tracker.set_still(still);
             self.source = Some(source.to_owned());
         }
+        self.frame_idx = frame_idx;
         let loose = results.drain(1..).next();
         if let Some(result) = results.first_mut()
             && let Err(e) = self.tracker.update(result, loose.as_ref())
