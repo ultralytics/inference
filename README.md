@@ -618,7 +618,7 @@ use ultralytics_inference::YOLOModel;
 
 let mut model = YOLOModel::load("yolo26n.onnx")?;
 for frame in ["frame1.jpg", "frame2.jpg"] {
-    let results = model.track(frame, "tracktrack.yaml")?; // tracks carry over between calls
+    let results = model.track(frame, "ultralytics-tracker.yaml")?; // tracks carry over between calls
     println!("{:?}", results[0].boxes.as_ref().and_then(|b| b.id()));
 }
 ```
@@ -810,7 +810,7 @@ const results = await model.predict("bus.jpg");
 console.log(results.boxes); // [{ x1, y1, x2, y2, conf, cls, name, color }, ...]
 
 // Track objects across webcam or video frames: call once per frame, ids carry over
-const tracked = await model.track(video, { tracker: "tracktrack.yaml" });
+const tracked = await model.track(video, { tracker: "ultralytics-tracker.yaml" });
 console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 

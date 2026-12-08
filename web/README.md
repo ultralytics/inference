@@ -127,7 +127,7 @@ await video.play();
 
 async function frame() {
   const image = await createImageBitmap(video); // draw the same frame that was tracked
-  const results = await model.track(image, { tracker: "tracktrack.yaml" });
+  const results = await model.track(image, { tracker: "ultralytics-tracker.yaml" });
   console.log(results.boxes.map((box) => box.id));
   await annotate(canvas, image, results); // labels read "id:1 person 87%"
   image.close();
@@ -140,14 +140,14 @@ frame();
   `ultralytics-tracker.yaml` (default), each with its Ultralytics default settings. Switching to another tracker starts new tracks.
 - The other options are those of `predict()`, except that `conf` defaults to `0.1` as in Ultralytics, so low-confidence
   boxes can keep a track alive. A new track needs a box above the tracker's `new_track_thresh`: `0.25`, or `0.3` for
-  `deepocsort.yaml` and `0.7` for `tracktrack.yaml`.
+  `deepocsort.yaml`, `0.55` for `ultralytics-tracker.yaml` and `0.7` for `tracktrack.yaml`.
 - Only boxes that belong to a track are returned, except that a frame with no track to show keeps its boxes without
   `id`, as in Ultralytics. `obb` gets `id` the same way, and segmentation masks and pose
   keypoints follow the kept boxes.
 - `model.resetTracker()` forgets every track. Call it before a new video, and between unrelated images: a single image
   works too, but on its own it only numbers the objects `1..N`.
 - Semantic segmentation, depth and classification models have nothing to track and return what `predict()` returns.
-- `botsort.yaml` and `tracktrack.yaml` estimate camera motion with sparse optical flow, which adds about 6
+- `botsort.yaml`, `tracktrack.yaml` and `ultralytics-tracker.yaml` estimate camera motion with sparse optical flow, which adds about 6
   to 9 ms per frame in wasm. The other trackers add under 0.1 ms, so `bytetrack.yaml` is the lightest choice for a live
   webcam.
 - ReID appearance matching runs only in the native crate, and is off by default in Ultralytics too. Custom tracker YAML

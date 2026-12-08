@@ -119,7 +119,7 @@
 //! ultralytics-inference predict --ocr korean_PP-OCRv5_mobile_rec --source sign.jpg
 //!
 //! # Track objects in a video (`track` and `video` features)
-//! ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
+//! ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 //!
 //! # Show help
 //! ultralytics-inference help

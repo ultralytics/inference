@@ -1551,7 +1551,7 @@ impl YOLOModel {
     /// Run inference on an image file and track its objects across calls, like Ultralytics
     /// `model.track(source, tracker=..., persist=True)`.
     ///
-    /// `tracker` is a tracker name (`tracktrack`, `botsort.yaml`, ...) or a YAML file with the keys
+    /// `tracker` is a tracker name (`ultralytics-tracker`, `botsort.yaml`, ...) or a YAML file with the keys
     /// of the Ultralytics tracker configs. Tracks carry over between calls until `tracker`
     /// changes or [`Self::reset_tracker`] is called, as before a new video. A model from
     /// [`Self::load`] tracks at [`InferenceConfig::DEFAULT_TRACK_CONF`] like Ultralytics, since
