@@ -53,7 +53,7 @@ fn innovation_transition(dt: f64) -> (f64, f64, f64) {
 
 /// Opposite corners from the center and log extent of a state.
 fn corners(s: &V4) -> [f64; 4] {
-    let half = [0, 1].map(|i| 0.5 * s[2 + i].clamp(0.0, 10.0).exp());
+    let half = extent(s).map(|v| 0.5 * v);
     [
         s[0] - half[0],
         s[1] - half[1],
@@ -141,18 +141,17 @@ impl Ut {
 
     /// Move the track with the camera: `warp` takes the previous frame to this one.
     fn warp(&mut self, w: &Warp) {
-        let l = [[w[0][0], w[0][1]], [w[1][0], w[1][1]]];
         let apply = |v: V2| {
             [
-                l[0][0] * v[0] + l[0][1] * v[1],
-                l[1][0] * v[0] + l[1][1] * v[1],
+                w[0][0] * v[0] + w[0][1] * v[1],
+                w[1][0] * v[0] + w[1][1] * v[1],
             ]
         };
-        let zoom = l[0][0].hypot(l[0][1]).max(0.1).ln();
+        let zoom = w[0][0].hypot(w[0][1]).max(0.1).ln();
         let square = |v: V2| {
             [
-                l[0][0] * l[0][0] * v[0] + l[0][1] * l[0][1] * v[1],
-                l[1][0] * l[1][0] * v[0] + l[1][1] * l[1][1] * v[1],
+                w[0][0] * w[0][0] * v[0] + w[0][1] * w[0][1] * v[1],
+                w[1][0] * w[1][0] * v[0] + w[1][1] * w[1][1] * v[1],
             ]
         };
         for s in [&mut self.state, &mut self.anchor] {
@@ -184,13 +183,12 @@ impl Ut {
             self.velocity[i] *= decay;
         }
         let ext = extent(&self.state);
-        let noise: V4 = [0, 1, 2, 3].map(|i| {
-            if i < 2 {
-                (0.7 * ext[i]).powi(2)
-            } else {
-                0.315_f64.powi(2)
-            }
-        });
+        let noise: V4 = [
+            (0.7 * ext[0]).powi(2),
+            (0.7 * ext[1]).powi(2),
+            0.315_f64.powi(2),
+            0.315_f64.powi(2),
+        ];
         let (qxx, qxv, qvv) = innovation_transition(dt);
         for i in 0..4 {
             let (cross, vv) = (self.cross[i], self.velocity_variance[i]);
@@ -357,6 +355,13 @@ impl UltralyticsTracker {
             let y = (preds[i][3].min(dets[j].b[3]) - preds[i][1].max(dets[j].b[1])).max(0.0);
             overlap[[i, j]] * (0.5 + 0.5 * y / (ext[i][1] + dets[j].size[1] - y).max(1.0))
         });
+        // The Gaussian center forecast can link plausible motion even when consecutive boxes
+        // barely overlap.
+        let mut spatial = Array2::from_shape_fn(dim, |(i, j)| {
+            let v = var(i, j);
+            let relative = (v[0] * v[1]).sqrt() / (ext[i][0] * ext[i][1]).max(1.0);
+            (-0.5 * distance[[i, j]].min(25.0)).exp() / (1.0 + relative)
+        });
         for (i, t) in self.tracks.iter().enumerate() {
             let age = self.time - t.last;
             if t.missed == 0 {
@@ -369,18 +374,6 @@ impl UltralyticsTracker {
                     score[[i, j]] =
                         (1.0 - weight) * score[[i, j]] + weight * iou(&anchor, &dets[j].b);
                 }
-            }
-        }
-        // The Gaussian center forecast can link plausible motion even when consecutive boxes
-        // barely overlap.
-        let mut spatial = Array2::from_shape_fn(dim, |(i, j)| {
-            let v = var(i, j);
-            let relative = (v[0] * v[1]).sqrt() / (ext[i][0] * ext[i][1]).max(1.0);
-            (-0.5 * distance[[i, j]].min(25.0)).exp() / (1.0 + relative)
-        });
-        for (i, t) in self.tracks.iter().enumerate() {
-            let age = self.time - t.last;
-            if t.missed == 0 || age < 0.55 {
                 continue;
             }
             // A stopped object stays near its last observation while coasting follows velocity.
@@ -738,9 +731,7 @@ impl UltralyticsTracker {
         let time = self.time;
         let t = &mut self.tracks[k];
         let r = f64::from(u8::from(reliable));
-        let mut noise: V4 = [0, 1, 2, 3]
-            .map(|i| if i < 2 { d.size[i] * 0.06 } else { 0.10 })
-            .map(|v| 1.6 * v * v);
+        let mut noise: V4 = [d.size[0] * 0.06, d.size[1] * 0.06, 0.10, 0.10].map(|v| 1.6 * v * v);
         if !reliable {
             noise = noise.map(|v| v * 4.0);
         }
