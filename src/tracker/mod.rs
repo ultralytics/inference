@@ -2,8 +2,9 @@
 
 //! Multi-object tracking, ported from the Ultralytics trackers.
 //!
-//! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `Ultralytics Tracker` and `TrackTrack` (the default), with sparse
-//! optical flow camera motion compensation and `ReID` appearance features from an ONNX model.
+//! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack` and
+//! `Ultralytics Tracker` (the default), with sparse optical flow camera motion compensation and `ReID`
+//! appearance features from an ONNX model.
 //!
 //! [`YOLOModel::track`] runs it like `model.track(persist=True)` in Ultralytics: it keeps the
 //! tracked detections, replaces their boxes with the Kalman filter estimate and adds a track id
@@ -330,6 +331,7 @@ pub struct Tracker {
     gmc: Option<gmc::Gmc>,
     reid: Option<Embed>,
     ultralytics: ultralytics_tracker::UltralyticsTracker,
+    frame_dt: f64,
 }
 
 impl Tracker {
@@ -370,13 +372,24 @@ impl Tracker {
             gmc: gmc.then(gmc::Gmc::default),
             reid,
             ultralytics: ultralytics_tracker::UltralyticsTracker::new(),
+            frame_dt: 1.0 / 30.0,
         }
     }
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let reid = self.reid.take();
+        let dt = self.frame_dt;
         *self = Self::with_reid(self.config.clone(), reid);
+        self.frame_dt = dt;
+    }
+
+    /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
+    /// seconds into frames. Frames are 1/30 s apart until it is set, or when `fps` is not positive.
+    pub fn set_fps(&mut self, fps: f32) {
+        if fps > 0.0 {
+            self.frame_dt = 1.0 / f64::from(fps);
+        }
     }
 
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
@@ -521,22 +534,27 @@ impl Tracker {
             f64::from(c.max_age),
         );
         let warp = warp.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-        // The frame rate is not known here, so frames are 1/30 s apart.
         let hits = self.ultralytics.update(
             (&boxes, &conf, &cls),
             (result.orig_shape.0 as usize, result.orig_shape.1 as usize),
             &warp,
-            1.0 / 30.0,
+            self.frame_dt,
             limits,
         );
         let shown: Vec<Shown> = hits
             .iter()
             .map(|h| {
                 let (xywh, angle, score, cls) = rows[h.idx];
+                // An OBB keeps its size and angle and takes the filtered center of its bounds.
+                let [x1, y1, x2, y2] = boxes[h.idx];
+                let [fx1, fy1, fx2, fy2] = h.xyxy;
                 Shown {
                     idx: h.idx,
                     xyxy: h.xyxy,
-                    xywha: angle.map(|a| [xywh[0], xywh[1], xywh[2], xywh[3], a]),
+                    xywha: angle.map(|a| {
+                        let (dx, dy) = ((fx1 + fx2 - x1 - x2) / 2.0, (fy1 + fy2 - y1 - y2) / 2.0);
+                        [xywh[0] + dx, xywh[1] + dy, xywh[2], xywh[3], a]
+                    }),
                     tail: [h.id as f32, score, cls],
                 }
             })
@@ -617,6 +635,48 @@ mod tests {
         }
         assert_eq!(shown[3], Some(vec![1.0]), "{shown:?}");
         assert!(shown[0].as_ref().is_none_or(Vec::is_empty), "{shown:?}");
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_follows_obb_and_segment_rows() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker_seg = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        for step in 0..4u8 {
+            let dx = f32::from(step) * 4.0;
+            let mut r = frame(&[]);
+            r.boxes = None;
+            r.obb = Some(Obb::new(
+                ndarray::array![[100.0 + dx, 100.0, 40.0, 20.0, 0.3, 0.9, 2.0]],
+                (480, 640),
+            ));
+            tracker.update(&mut r, None).unwrap();
+            if step == 3 {
+                let obb = r.obb.unwrap();
+                assert_eq!(obb.id().unwrap().to_vec(), vec![1.0]);
+                assert!((obb.xywhr()[[0, 4]] - 0.3).abs() < 1e-6);
+            }
+            let mut r = frame(&[[10.0 + dx, 10.0, 60.0 + dx, 90.0, 0.9, 0.0]]);
+            r.masks = Some(Masks::new(
+                ndarray::Array3::zeros((1, 480, 640)),
+                (480, 640),
+            ));
+            tracker_seg.update(&mut r, None).unwrap();
+            if step == 3 {
+                assert_eq!(r.boxes.unwrap().id().unwrap().to_vec(), vec![1.0]);
+                assert_eq!(r.masks.unwrap().data.shape()[0], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_ages_by_the_source_frame_rate() {
+        let mut slow = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut fast = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        slow.set_fps(15.0);
+        fast.set_fps(60.0);
+        assert!(slow.frame_dt > fast.frame_dt * 3.9);
+        fast.reset();
+        assert!((fast.frame_dt - 1.0 / 60.0).abs() < 1e-12);
     }
 
     #[test]

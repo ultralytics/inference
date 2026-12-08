@@ -320,7 +320,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                 {
                     #[cfg(feature = "track")]
                     let results = match &mut tracker {
-                        Some(t) => t.update(image_path, results),
+                        Some(t) => t.update(image_path, meta.fps, results),
                         None => results,
                     };
                     for result in results {
@@ -560,9 +560,15 @@ impl SourceTracker {
     }
 
     /// Track the results of a frame of `source`, followed by its loose result when there is one.
-    fn update(&mut self, source: &str, mut results: Vec<Results>) -> Vec<Results> {
+    fn update(
+        &mut self,
+        source: &str,
+        fps: Option<f32>,
+        mut results: Vec<Results>,
+    ) -> Vec<Results> {
         if self.source.as_deref() != Some(source) {
             self.tracker.reset();
+            self.tracker.set_fps(fps.unwrap_or(0.0));
             self.source = Some(source.to_owned());
         }
         let loose = results.drain(1..).next();
