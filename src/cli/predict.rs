@@ -562,6 +562,7 @@ impl SourceTracker {
                 process::exit(1);
             });
         model.loose_iou = tracker.loose_iou(model.metadata());
+        model.track_features = tracker.uses_features();
         Self {
             tracker,
             source: None,
