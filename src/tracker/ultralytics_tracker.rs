@@ -1095,14 +1095,7 @@ mod tests {
             step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]);
         }
         assert!(!t.is_empty());
-        t.update(
-            (&[], &[], &[]),
-            (480, 640),
-            &IDENTITY,
-            11.0,
-            (0.1, 0.55, 10.0),
-            None,
-        );
+        gap(&mut t, 11.0);
         assert!(t.is_empty());
         assert_eq!(step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]).len(), 0);
     }

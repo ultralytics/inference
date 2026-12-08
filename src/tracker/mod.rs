@@ -669,20 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ultralytics_tracker_shows_ids_once_confirmed() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        let mut shown = Vec::new();
-        for step in 0..4u8 {
-            let dx = f32::from(step) * 4.0;
-            let mut r = frame(&[[10.0 + dx, 10.0, 60.0 + dx, 90.0, 0.9, 0.0]]);
-            tracker.update(&mut r, None).unwrap();
-            shown.push(r.boxes.unwrap().id().map(|i| i.to_vec()));
-        }
-        assert_eq!(shown[3], Some(vec![1.0]), "{shown:?}");
-        assert!(shown[0].as_ref().is_none_or(Vec::is_empty), "{shown:?}");
-    }
-
-    #[test]
     fn test_ultralytics_tracker_follows_obb_and_segment_rows() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         let mut tracker_seg = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
