@@ -308,9 +308,10 @@ impl UltralyticsTracker {
     }
 
     /// Overlap, geometric score and class-aware gate of every track and detection.
-    fn geometry(&self, dets: &[Det], ext: &[V2]) -> (Array2<f64>, Array2<f64>, Array2<bool>) {
+    fn geometry(&self, dets: &[Det]) -> (Array2<f64>, Array2<f64>, Array2<bool>) {
         let dim = (self.tracks.len(), dets.len());
         let preds: Vec<[f64; 4]> = self.tracks.iter().map(|t| corners(&t.state)).collect();
+        let ext: Vec<V2> = self.tracks.iter().map(|t| extent(&t.state)).collect();
         let mut overlap = Array2::from_shape_fn(dim, |(i, j)| iou(&preds[i], &dets[j].b));
         let var = |i: usize, j: usize| {
             let (t, d) = (&self.tracks[i], &dets[j]);
@@ -412,14 +413,8 @@ impl UltralyticsTracker {
     }
 
     /// Match the detections to the tracks, `-1` for none and `-2` to wait for more evidence.
-    fn associate(
-        &self,
-        dets: &[Det],
-        ext: &[V2],
-        shape: (usize, usize),
-        low_thresh: f64,
-    ) -> Vec<i64> {
-        let (overlap, mut score, gate) = self.geometry(dets, ext);
+    fn associate(&self, dets: &[Det], shape: (usize, usize), low_thresh: f64) -> Vec<i64> {
+        let (overlap, mut score, gate) = self.geometry(dets);
         self.appearance(dets, &overlap, &gate, &mut score);
         let (h, w) = (shape.0 as f64, shape.1 as f64);
         for (i, t) in self.tracks.iter().enumerate() {
@@ -429,7 +424,8 @@ impl UltralyticsTracker {
                 let a = corners(&t.anchor);
                 let margin = [a[0], a[1], w - a[2], h - a[3]];
                 let dir = [t.state[0] - t.anchor[0], t.state[1] - t.anchor[1]];
-                let scale = [0, 1, 0, 1].map(|k| ext[i][k].max(1.0));
+                let e = extent(&t.state);
+                let scale = [0, 1, 0, 1].map(|k| e[k].max(1.0));
                 let outward = [-dir[0], -dir[1], dir[0], dir[1]];
                 let strength = (0..4)
                     .map(|k| {
@@ -452,7 +448,6 @@ impl UltralyticsTracker {
         }
         let weak: Vec<bool> = dets.iter().map(|d| d.conf < low_thresh).collect();
         let mut matched = vec![-1_i64; dets.len()];
-        let mature: Vec<bool> = self.tracks.iter().map(Ut::mature).collect();
         let groups = [
             |t: &Ut| t.mature() && t.missed == 0,
             |t: &Ut| t.mature() && t.missed > 0,
@@ -479,14 +474,13 @@ impl UltralyticsTracker {
         }
         if weak.iter().any(|&w| w) {
             // Faint detections can update recently observed mature tracks after ordinary assignment.
-            let mut claimed = vec![false; self.tracks.len()];
-            for &m in matched.iter().filter(|&&m| m >= 0) {
-                claimed[m as usize] = true;
-            }
             let tracks: Vec<usize> = (0..self.tracks.len())
                 .filter(|&i| {
                     let t = &self.tracks[i];
-                    mature[i] && !claimed[i] && self.time - t.trusted <= 0.25 && t.peak >= 0.75
+                    t.mature()
+                        && !matched.contains(&(i as i64))
+                        && self.time - t.trusted <= 0.25
+                        && t.peak >= 0.75
                 })
                 .collect();
             let free: Vec<usize> = (0..dets.len()).filter(|&j| weak[j]).collect();
@@ -507,7 +501,7 @@ impl UltralyticsTracker {
             }
         }
         self.challenge(&mut matched, dets, &overlap, &score, &weak);
-        self.defer_ambiguous(&mut matched, &mature, ext, dets, &overlap, &score);
+        self.defer_ambiguous(&mut matched, dets, &overlap, &score);
         matched
     }
 
@@ -582,18 +576,17 @@ impl UltralyticsTracker {
         weak: &[bool],
     ) {
         let observed: Vec<usize> = (0..dets.len()).filter(|&j| matched[j] >= 0).collect();
-        let mut dormant: Vec<bool> = self
-            .tracks
-            .iter()
-            .map(|t| {
+        let challengers: Vec<usize> = (0..self.tracks.len())
+            .filter(|&i| {
+                let t = &self.tracks[i];
                 let age = self.time - t.last;
-                t.mature() && t.missed > 0 && (0.15..=1.3).contains(&age) && t.app.is_some()
+                t.mature()
+                    && t.missed > 0
+                    && (0.15..=1.3).contains(&age)
+                    && t.app.is_some()
+                    && !matched.contains(&(i as i64))
             })
             .collect();
-        for &j in &observed {
-            dormant[matched[j] as usize] = false;
-        }
-        let challengers: Vec<usize> = (0..dormant.len()).filter(|&i| dormant[i]).collect();
         if challengers.is_empty() || observed.is_empty() {
             return;
         }
@@ -639,24 +632,16 @@ impl UltralyticsTracker {
     fn defer_ambiguous(
         &self,
         matched: &mut [i64],
-        mature: &[bool],
-        ext: &[V2],
         dets: &[Det],
         overlap: &Array2<f64>,
         score: &Array2<f64>,
     ) {
-        let mut eligible: Vec<bool> = self
-            .tracks
-            .iter()
-            .map(|t| t.mature() && self.time - t.last <= 0.12)
+        let rivals: Vec<usize> = (0..self.tracks.len())
+            .filter(|&i| {
+                let t = &self.tracks[i];
+                t.mature() && self.time - t.last <= 0.12 && !matched.contains(&(i as i64))
+            })
             .collect();
-        for &m in matched.iter().filter(|&&m| m >= 0) {
-            eligible[m as usize] = false;
-        }
-        let rivals: Vec<usize> = (0..eligible.len()).filter(|&i| eligible[i]).collect();
-        if rivals.is_empty() {
-            return;
-        }
         for j in 0..dets.len() {
             if matched[j] < 0 {
                 continue;
@@ -669,14 +654,16 @@ impl UltralyticsTracker {
                     -1.0
                 }
             };
-            let other =
-                rivals.iter().copied().fold(
-                    rivals[0],
-                    |best, r| if alt(r) > alt(best) { r } else { best },
-                );
+            let Some(other) = rivals
+                .iter()
+                .copied()
+                .reduce(|best, r| if alt(r) > alt(best) { r } else { best })
+            else {
+                continue;
+            };
             let competing = alt(other);
             let (ta, to) = (&self.tracks[a], &self.tracks[other]);
-            let scale = ext[a].map(|v| v.max(1.0));
+            let scale = extent(&ta.state).map(|v| v.max(1.0));
             let rel = |from: &Ut, to: V2| [0, 1].map(|k| (to[k] - from.state[k]) / scale[k]);
             let residual = rel(ta, [dets[j].state[0], dets[j].state[1]]);
             let separation = rel(ta, [to.state[0], to.state[1]]);
@@ -686,7 +673,7 @@ impl UltralyticsTracker {
                 / norm(separation).max(1e-6);
             let ambiguous = competing > 0.25
                 && score[[a, j]] - competing < 0.10
-                && mature[a]
+                && ta.mature()
                 && ta.missed == 0
                 && overlap[[a, j]] > 0.3
                 && (norm(residual) - norm(rival)).abs() < 0.25
@@ -934,11 +921,9 @@ impl UltralyticsTracker {
         let count = self.tracks.len();
         let mut matched = vec![-1_i64; dets.len()];
         if count > 0 {
-            let mut ext = Vec::with_capacity(count);
             for t in &mut self.tracks {
                 t.warp(warp);
                 t.advance(time - dt - t.last, dt);
-                ext.push(extent(&t.state));
             }
             if !dets.is_empty() {
                 Self::visibility(&mut dets, shape);
@@ -948,7 +933,7 @@ impl UltralyticsTracker {
                         d.quad = Some([l0 * l1, h0 * l1, l0 * h1, h0 * h1]);
                     }
                 }
-                matched = self.associate(&dets, &ext, shape, low_thresh);
+                matched = self.associate(&dets, shape, low_thresh);
             }
             for t in &mut self.tracks {
                 t.missed += 1;
