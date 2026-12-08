@@ -908,4 +908,235 @@ mod tests {
         assert!(t.is_empty());
         assert_eq!(step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]).len(), 0);
     }
+
+    fn gap(t: &mut UltralyticsTracker, dt: f64) {
+        t.update(
+            (&[], &[], &[]),
+            (480, 640),
+            &IDENTITY,
+            dt,
+            (0.1, 0.55, 10.0),
+        );
+    }
+
+    /// A tracker with one mature identity per box in `boxes`, each seen four frames.
+    fn mature(boxes: &[[f32; 4]]) -> UltralyticsTracker {
+        let mut t = UltralyticsTracker::new();
+        for _ in 0..4 {
+            step(&mut t, boxes, &vec![0.9; boxes.len()]);
+        }
+        assert!(t.tracks.iter().all(Ut::mature));
+        t
+    }
+
+    fn det(b: [f64; 4], conf: f64, label: i64) -> Det {
+        let size = [b[2] - b[0], b[3] - b[1]];
+        Det {
+            b,
+            size,
+            state: [b[0] + size[0] / 2.0, b[1] + size[1] / 2.0, 0.0, 0.0],
+            conf,
+            label,
+            low: [1.0; 2],
+            high: [1.0; 2],
+        }
+    }
+
+    #[test]
+    fn test_visibility_hides_the_edges_at_the_border_and_under_a_box_in_front() {
+        let a = [100.0, 100.0, 200.0, 200.0];
+        // Same class, confident and ending lower: it covers the left edge and part of the bottom.
+        let front = [90.0, 120.0, 150.0, 260.0];
+        let mut dets = [det(a, 0.9, 0), det(front, 0.9, 0)];
+        UltralyticsTracker::visibility(&mut dets, (480, 640));
+        assert!((dets[0].low[0] - 0.2).abs() < 1e-9, "{:?}", dets[0].low);
+        assert!((dets[0].high[1] - 0.5).abs() < 1e-9, "{:?}", dets[0].high);
+        assert!((dets[0].low[1] - 1.0).abs() < 1e-9 && (dets[0].high[0] - 1.0).abs() < 1e-9);
+        assert_eq!((dets[1].low, dets[1].high), ([1.0; 2], [1.0; 2]));
+        // Another class, or a low score, hides nothing.
+        for (conf, label) in [(0.9, 1), (0.4, 0)] {
+            let mut dets = [det(a, 0.9, 0), det(front, conf, label)];
+            UltralyticsTracker::visibility(&mut dets, (480, 640));
+            assert_eq!((dets[0].low, dets[0].high), ([1.0; 2], [1.0; 2]));
+        }
+        // An edge on the image border has no trust, one a border width inside has all of it.
+        let mut dets = [det([0.0, 100.0, 100.0, 480.0], 0.9, 0)];
+        UltralyticsTracker::visibility(&mut dets, (480, 640));
+        assert_eq!(dets[0].low[0], 0.0);
+        assert_eq!(dets[0].high[1], 0.0);
+        assert_eq!((dets[0].low[1], dets[0].high[0]), (1.0, 1.0));
+    }
+
+    #[test]
+    fn test_occluded_edge_is_rebuilt_instead_of_shrinking_the_track() {
+        let width_after = |front: bool| {
+            let mut t = mature(&[[100.0, 100.0, 200.0, 200.0]]);
+            let (mut boxes, mut conf) = (vec![[130.0, 100.0, 200.0, 200.0]], vec![0.8]);
+            if front {
+                boxes.push([90.0, 120.0, 170.0, 260.0]);
+                conf.push(0.9);
+            }
+            step(&mut t, &boxes, &conf);
+            assert_eq!(t.tracks[0].id, 1);
+            assert_eq!(t.tracks[0].hits, 5);
+            t.tracks[0].state[2].exp()
+        };
+        let (hidden, plain) = (width_after(true), width_after(false));
+        assert!(hidden > plain + 2.0, "{hidden} {plain}");
+        assert!(hidden < 100.0 && plain > 70.0, "{hidden} {plain}");
+    }
+
+    #[test]
+    fn test_lost_track_is_found_again_after_a_short_and_a_long_gap() {
+        for seconds in [0.2, 1.5] {
+            let mut t = mature(&[[300.0, 200.0, 360.0, 300.0]]);
+            gap(&mut t, seconds);
+            assert_eq!(t.tracks[0].missed, 1);
+            step(&mut t, &[[302.0, 200.0, 362.0, 300.0]], &[0.9]);
+            assert_eq!((t.tracks.len(), t.tracks[0].id), (1, 1), "{seconds}");
+            assert_eq!(t.tracks[0].missed, 0);
+            // A gap of a second or more makes the identity prove itself again.
+            let shown = (0..3)
+                .map(|_| step(&mut t, &[[302.0, 200.0, 362.0, 300.0]], &[0.9]).len())
+                .collect::<Vec<_>>();
+            assert_eq!(shown, if seconds > 1.0 { [0, 1, 1] } else { [1, 1, 1] });
+        }
+    }
+
+    #[test]
+    fn test_lost_track_leaving_the_frame_is_kept_then_dropped_after_max_age() {
+        let mut t = UltralyticsTracker::new();
+        for s in 0..8_u8 {
+            let dx = f32::from(s) * 12.0;
+            step(&mut t, &[[540.0 + dx, 200.0, 590.0 + dx, 300.0]], &[0.9]);
+        }
+        // Past 0.12 s a match to a track that was leaving the image pays an exit penalty.
+        gap(&mut t, 0.2);
+        step(&mut t, &[[664.0, 200.0, 714.0, 300.0]], &[0.9]);
+        assert_eq!((t.tracks.len(), t.tracks[0].id), (1, 1));
+        gap(&mut t, 11.0);
+        assert!(t.is_empty());
+        step(&mut t, &[[664.0, 200.0, 714.0, 300.0]], &[0.9]);
+        assert_eq!(t.tracks[0].id, 2);
+    }
+
+    #[test]
+    fn test_weak_detection_keeps_a_mature_track_but_not_an_immature_one() {
+        let b = [300.0, 200.0, 360.0, 300.0];
+        let mut t = mature(&[b]);
+        step(&mut t, &[b], &[0.08]);
+        let track = &t.tracks[0];
+        assert_eq!((track.missed, track.hits), (0, 4));
+        assert!((track.last - t.time).abs() < 1e-12);
+        // Below the recovery floor nothing is detected, so the track is missed.
+        let mut t = mature(&[b]);
+        step(&mut t, &[b], &[0.05]);
+        assert_eq!(t.tracks[0].missed, 1);
+        // A track below three hits is not recovered and dies at its first miss.
+        let mut t = UltralyticsTracker::new();
+        step(&mut t, &[b], &[0.9]);
+        step(&mut t, &[b], &[0.08]);
+        assert_eq!(t.tracks[0].missed, 1);
+        step(&mut t, &[], &[]);
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn test_ambiguous_detection_between_two_recent_tracks_is_deferred() {
+        let mut t = mature(&[[100.0, 100.0, 160.0, 180.0], [125.0, 100.0, 185.0, 180.0]]);
+        assert_eq!(t.tracks.len(), 2);
+        step(&mut t, &[[112.0, 100.0, 172.0, 180.0]], &[0.9]);
+        // Neither identity takes the observation and no new one starts from it.
+        assert_eq!(t.tracks.len(), 2);
+        assert!(t.tracks.iter().all(|k| k.hits == 4 && k.missed == 1));
+        // Next to one identity only, the detection is taken.
+        let mut t = mature(&[[100.0, 100.0, 160.0, 180.0], [400.0, 100.0, 460.0, 180.0]]);
+        step(&mut t, &[[112.0, 100.0, 172.0, 180.0]], &[0.9]);
+        assert_eq!((t.tracks[0].hits, t.tracks[1].missed), (5, 1));
+    }
+
+    #[test]
+    fn test_camera_pan_and_zoom_move_the_track_with_the_scene() {
+        let mut t = mature(&[[100.0, 100.0, 140.0, 140.0]]);
+        let before = t.tracks[0].clone();
+        let pan: Warp = [[1.0, 0.0, 20.0], [0.0, 1.0, 0.0]];
+        let moved = |t: &mut UltralyticsTracker, w: &Warp| {
+            t.update(
+                (&[[120.0, 100.0, 160.0, 140.0]], &[0.9], &[0.0]),
+                (480, 640),
+                w,
+                1.0 / 30.0,
+                (0.1, 0.55, 10.0),
+            )
+        };
+        assert_eq!(moved(&mut t, &pan).len(), 1);
+        assert_eq!(
+            (t.tracks.len(), t.tracks[0].id, t.tracks[0].hits),
+            (1, 1, 5)
+        );
+        assert!(
+            (t.tracks[0].state[0] - 140.0).abs() < 1.0,
+            "{:?}",
+            t.tracks[0].state
+        );
+        // A zoom about the origin scales the center and adds its log to the log extent.
+        let mut z = before.clone();
+        z.warp(&[[2.0, 0.0, 5.0], [0.0, 2.0, 0.0]]);
+        assert!((z.state[0] - (2.0 * before.state[0] + 5.0)).abs() < 1e-9);
+        assert!((z.state[1] - 2.0 * before.state[1]).abs() < 1e-9);
+        assert!((z.state[2] - before.state[2] - 2.0_f64.ln()).abs() < 1e-9);
+        assert!((z.anchor[0] - z.state[0]).abs() < 1e-9);
+        assert!((z.variance[0] - 4.0 * before.variance[0]).abs() < 1e-9 * z.variance[0]);
+    }
+
+    /// A grid of faint boxes away from the tracked one.
+    fn faint_crowd(n: usize) -> (Vec<[f32; 4]>, Vec<f32>) {
+        let boxes = (0..n)
+            .map(|i| {
+                let (x, y) = (
+                    (i % 10) as f32 * 60.0 + 100.0,
+                    (i / 10) as f32 * 60.0 + 150.0,
+                );
+                [x, y, x + 30.0, y + 30.0]
+            })
+            .collect();
+        (boxes, vec![0.08; n])
+    }
+
+    #[test]
+    fn test_crowd_of_weak_detections_confirms_a_persistent_track_but_a_lone_one_does_not() {
+        let tracked = [10.0, 10.0, 60.0, 90.0];
+        let shown = |crowd: usize| {
+            let mut t = UltralyticsTracker::new();
+            let mut out = Vec::new();
+            for _ in 0..5 {
+                let (mut boxes, mut conf) = faint_crowd(crowd);
+                boxes.push(tracked);
+                conf.push(0.6);
+                out.push(step(&mut t, &boxes, &conf).len());
+            }
+            out
+        };
+        assert_eq!(shown(1), [0, 0, 0, 0, 0]);
+        assert_eq!(shown(50)[4], 1);
+    }
+
+    #[test]
+    fn test_confidence_scale_rises_with_faint_detections_and_lets_a_low_score_start_a_track() {
+        let born = |crowd: usize| {
+            let mut t = UltralyticsTracker::new();
+            for _ in 0..12 {
+                let (boxes, conf) = faint_crowd(crowd);
+                step(&mut t, &boxes, &conf);
+            }
+            let scale = t.confidence_scale;
+            step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.3]);
+            (scale, t.tracks.len())
+        };
+        let (calm, started) = born(0);
+        assert_eq!((calm, started), (1.0, 0));
+        let (scale, started) = born(50);
+        assert!(scale > 1.5, "{scale}");
+        assert_eq!(started, 1);
+    }
 }

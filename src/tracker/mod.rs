@@ -613,6 +613,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::results::{DepthMap, Probs, SemanticMask};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -746,6 +747,68 @@ mod tests {
             fast.set_fps(bad);
             assert!((fast.frame_dt - 1.0 / 30.0).abs() < 1e-12, "{bad}");
         }
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_leaves_semantic_depth_and_classification_results_unchanged() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut results = Vec::new();
+        for kind in 0..3 {
+            let mut r = frame(&[]);
+            r.boxes = None;
+            match kind {
+                0 => r.semantic_mask = Some(SemanticMask::new(ndarray::array![[0u16, 1]], (1, 2))),
+                1 => r.depth = Some(DepthMap::new(ndarray::array![[1.0f32, 2.0]], (1, 2))),
+                _ => r.probs = Some(Probs::new(ndarray::array![0.2, 0.8])),
+            }
+            results.push(r);
+        }
+        for r in &mut results {
+            assert_eq!(tracker.update(r, None).unwrap(), None);
+        }
+        // They are not frames of a video: no frame counted, so the first box result is frame 1.
+        assert_eq!(tracker.frame_id, 0);
+    }
+
+    #[test]
+    fn test_tracker_reset_forgets_tracks_but_keeps_the_source_settings() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        tracker.set_fps(60.0);
+        tracker.set_still(true);
+        for _ in 0..4 {
+            let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
+            tracker.update(&mut r, None).unwrap();
+        }
+        assert!(!tracker.ultralytics.is_empty());
+        tracker.reset();
+        assert!(tracker.ultralytics.is_empty());
+        assert_eq!(tracker.frame_id, 0);
+        assert!((tracker.frame_dt - 1.0 / 60.0).abs() < 1e-12);
+        assert!(tracker.still);
+    }
+
+    #[test]
+    fn test_only_track_track_recovers_boxes_from_a_looser_nms_on_nms_models() {
+        let nms = ModelMetadata::default();
+        let track_track = Tracker::without_reid(TrackerType::TrackTrack.into());
+        assert_eq!(track_track.loose_iou(&nms), Some(0.95));
+        let end2end = ModelMetadata {
+            end2end: true,
+            ..ModelMetadata::default()
+        };
+        let rtdetr = ModelMetadata {
+            head: "RTDETRDecoder".into(),
+            ..ModelMetadata::default()
+        };
+        let segment = ModelMetadata {
+            task: Task::Segment,
+            ..ModelMetadata::default()
+        };
+        for m in [&end2end, &rtdetr, &segment] {
+            assert_eq!(track_track.loose_iou(m), None);
+        }
+        let byte = Tracker::without_reid(TrackerType::ByteTrack.into());
+        assert_eq!(byte.loose_iou(&nms), None);
     }
 
     #[test]
