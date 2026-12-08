@@ -120,6 +120,7 @@ impl Ut {
                 l[1][0] * v[0] + l[1][1] * v[1],
             ]
         };
+        let zoom = l[0][0].hypot(l[0][1]).max(0.1).ln();
         let square = |v: V2| {
             [
                 l[0][0] * l[0][0] * v[0] + l[0][1] * l[0][1] * v[1],
@@ -128,14 +129,7 @@ impl Ut {
         };
         for s in [&mut self.state, &mut self.anchor] {
             let c = apply([s[0], s[1]]);
-            // The axis-aligned extents of the warped box, so a roll swaps width and height.
-            let e = [s[2].exp(), s[3].exp()];
-            let grown = [0, 1].map(|i| {
-                (l[i][0].abs() * e[0] + l[i][1].abs() * e[1])
-                    .max(0.1 * e[i])
-                    .ln()
-            });
-            *s = [c[0] + w[0][2], c[1] + w[1][2], grown[0], grown[1]];
+            *s = [c[0] + w[0][2], c[1] + w[1][2], s[2] + zoom, s[3] + zoom];
         }
         let v = apply([self.velocity[0], self.velocity[1]]);
         [self.velocity[0], self.velocity[1]] = v;
@@ -862,19 +856,6 @@ mod tests {
             1.0 / 30.0,
             (0.1, 0.55, 10.0),
         )
-    }
-
-    #[test]
-    fn test_ultralytics_tracker_swaps_extents_when_the_camera_rolls() {
-        let mut t = UltralyticsTracker::new();
-        for _ in 0..4 {
-            step(&mut t, &[[100.0, 100.0, 140.0, 200.0]], &[0.9]);
-        }
-        let before = extent(&t.tracks[0].state);
-        let roll = [[0.0, -1.0, 300.0], [1.0, 0.0, 0.0]];
-        t.tracks[0].warp(&roll);
-        let after = extent(&t.tracks[0].state);
-        assert!((after[0] - before[1]).abs() < 1e-6 && (after[1] - before[0]).abs() < 1e-6);
     }
 
     #[test]

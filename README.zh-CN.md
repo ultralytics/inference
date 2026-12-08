@@ -804,7 +804,7 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 
 通过 `{ device: "webgpu" | "cpu" }` 选择加速器（默认 `"auto"`），并读取
-`model.device` 查看实际使用的设备。`model.track()` 可在 ONNX 和 LiteRT 的检测、分割、姿态和 OBB 模型上运行全部六种
+`model.device` 查看实际使用的设备。`model.track()` 可在 ONNX 和 LiteRT 的检测、分割、姿态和 OBB 模型上运行全部七种
 跟踪器（默认 `ultralytics-tracker.yaml`），`model.resetTracker()` 用于开始新的视频；摄像头循环示例和全部选项详见
 [目标跟踪](web/README.zh-CN.md#目标跟踪)。
 
