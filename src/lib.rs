@@ -157,7 +157,7 @@
 //! | `--device` | | Device (cpu, cuda:0, coreml, directml:0, xpu, npu, tensorrt:0, rocm:0, migraphx:0, xnnpack) | auto (best available provider; `cpu` when no accelerator feature is enabled) |
 //! | `--verbose [<BOOL>]` | | Show verbose output | `true` |
 //! | `--classes` | | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"` | all classes |
-//! | `--tracker` | | `track` only: tracker name or YAML file | `tracktrack.yaml` |
+//! | `--tracker` | | `track` only: tracker name or YAML file | `ultralytics-tracker.yaml` |
 //!
 //! `[<BOOL>]` marks a flag whose value is optional: passing it bare (`--rect`) sets
 //! it to `true`, and an explicit `--rect false` or `--rect=false` turns it off.

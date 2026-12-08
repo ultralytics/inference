@@ -22,12 +22,12 @@ pub enum TrackerType {
     DeepOcSort,
     /// `FastTrack`: `ByteTrack` with occlusion handling.
     FastTrack,
-    /// `TrackTrack`, the Ultralytics default: iterative association over a combined cost, with
+    /// `TrackTrack`: iterative association over a combined cost, with
     /// track-aware initialization.
-    #[default]
     TrackTrack,
-    /// `Ultralytics Tracker`: a damped motion filter that weighs each detection by its
+    /// `Ultralytics Tracker`, the Ultralytics default: a damped motion filter that weighs each detection by its
     /// visibility and score. It matches by motion alone, as an ONNX model has no native features.
+    #[default]
     UltralyticsTracker,
 }
 
@@ -174,7 +174,7 @@ pub struct TrackerConfig {
 }
 
 impl Default for TrackerConfig {
-    /// The values of `tracktrack.yaml`, the Ultralytics default tracker.
+    /// The values of `ultralytics-tracker.yaml`, the Ultralytics default tracker.
     fn default() -> Self {
         TrackerType::default().into()
     }

@@ -299,10 +299,10 @@ ultralytics-inference version
 ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 
 # 跟踪视频中的目标（`track` 和 `video` 特性）
-ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
+ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
-`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `tracktrack.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
 
 `--help` 和 `--version` 也可作为标准别名使用。
 
@@ -335,7 +335,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 | `--device`                |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、xpu、npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
 | `--verbose [<BOOL>]`      |      | 显示详细输出                                                                                                                                                          | `true`                                                          |
 | `--classes`               |      | 按类别 ID 过滤，例如 `0`、`"0,1,2"` 或 `"[0, 1, 2]"`                                                                                                                  | 所有类别                                                        |
-| `--tracker`               |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                    | `tracktrack.yaml`                                               |
+| `--tracker`               |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                    | `ultralytics-tracker.yaml`                                      |
 
 `[<BOOL>]` 表示该标志的值是可选的：单独传入（`--rect`）即为 `true`，也可显式使用 `--rect false` 或 `--rect=false` 关闭。
 
@@ -805,7 +805,7 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 
 通过 `{ device: "webgpu" | "cpu" }` 选择加速器（默认 `"auto"`），并读取
 `model.device` 查看实际使用的设备。`model.track()` 可在 ONNX 和 LiteRT 的检测、分割、姿态和 OBB 模型上运行全部六种
-跟踪器（默认 `tracktrack.yaml`），`model.resetTracker()` 用于开始新的视频；摄像头循环示例和全部选项详见
+跟踪器（默认 `ultralytics-tracker.yaml`），`model.resetTracker()` 用于开始新的视频；摄像头循环示例和全部选项详见
 [目标跟踪](web/README.zh-CN.md#目标跟踪)。
 
 后端会根据模型格式自动选择（优先使用扩展名，否则读取模型字节），因此切换后端只取决于

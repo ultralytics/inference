@@ -53,7 +53,7 @@ Request an Enterprise License for commercial use at [Ultralytics Licensing](http
 - 🏷️ **Auto Metadata** - Automatically reads class names, task type, and input size from ONNX models
 - ⬇️ **Auto Download** - Downloads supported YOLO26, YOLO11, and YOLOv8 ONNX models (sizes: n/s/m/l/x) when not found locally
 - 🖼️ **Multiple Sources** - Images, directories, glob patterns, video files, webcams, and streams
-- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack and TrackTrack (the default) with camera motion compensation and ReID, matching Ultralytics (`track` feature), also in the browser
+- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack, TrackTrack and Ultralytics Tracker (the default) with camera motion compensation and ReID, matching Ultralytics (`track` feature), also in the browser
 - 🪶 **Lean Runtime** - No PyTorch, TensorFlow, or Python runtime required
 
 ## ✨ Models
@@ -300,13 +300,13 @@ ultralytics-inference version
 ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 
 # Track objects in a video (`track` and `video` features)
-ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
+ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
 `track` takes every `predict` option plus `--tracker`, a tracker name (`botsort`, `bytetrack`, `ocsort`, `deepocsort`,
-`fasttrack`, `tracktrack`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
+`fasttrack`, `tracktrack`, `ultralytics-tracker`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
-`tracktrack.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
+`ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
 `model: auto`. Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
 
 `--help` and `--version` are also supported as standard flag aliases.
@@ -340,7 +340,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 | `--device`                |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, xpu, npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
 | `--verbose [<BOOL>]`      |       | Show verbose output                                                                                                                                                                                   | `true`                                                                       |
 | `--classes`               |       | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"`                                                                                                                                           | all classes                                                                  |
-| `--tracker`               |       | `track` only: tracker name or YAML file                                                                                                                                                               | `tracktrack.yaml`                                                            |
+| `--tracker`               |       | `track` only: tracker name or YAML file                                                                                                                                                               | `ultralytics-tracker.yaml`                                                   |
 
 `[<BOOL>]` marks a flag whose value is optional: passing it bare (`--rect`) sets it to `true`, and an explicit `--rect false` or `--rect=false` turns it off.
 
@@ -815,7 +815,7 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 
 Pass `{ device: "webgpu" | "cpu" }` to pick the accelerator (`"auto"` is the default), and read `model.device` to see
-what actually ran. `model.track()` runs all seven trackers (`tracktrack.yaml` by default) on ONNX and LiteRT detection,
+what actually ran. `model.track()` runs all seven trackers (`ultralytics-tracker.yaml` by default) on ONNX and LiteRT detection,
 segmentation, pose and OBB models, and `model.resetTracker()` starts a new video; see [Tracking](web/README.md#tracking)
 for a webcam loop and every option.
 

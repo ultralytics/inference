@@ -136,8 +136,8 @@ async function frame() {
 frame();
 ```
 
-- `tracker` is `botsort.yaml`, `bytetrack.yaml`, `ocsort.yaml`, `deepocsort.yaml`, `fasttrack.yaml`, `ultralytics-tracker.yaml` or
-  `tracktrack.yaml` (default), each with its Ultralytics default settings. Switching to another tracker starts new tracks.
+- `tracker` is `botsort.yaml`, `bytetrack.yaml`, `ocsort.yaml`, `deepocsort.yaml`, `fasttrack.yaml`, `tracktrack.yaml` or
+  `ultralytics-tracker.yaml` (default), each with its Ultralytics default settings. Switching to another tracker starts new tracks.
 - The other options are those of `predict()`, except that `conf` defaults to `0.1` as in Ultralytics, so low-confidence
   boxes can keep a track alive. A new track needs a box above the tracker's `new_track_thresh`: `0.25`, or `0.3` for
   `deepocsort.yaml` and `0.7` for `tracktrack.yaml`.
@@ -147,7 +147,7 @@ frame();
 - `model.resetTracker()` forgets every track. Call it before a new video, and between unrelated images: a single image
   works too, but on its own it only numbers the objects `1..N`.
 - Semantic segmentation, depth and classification models have nothing to track and return what `predict()` returns.
-- `botsort.yaml` and `tracktrack.yaml` (the default) estimate camera motion with sparse optical flow, which adds about 6
+- `botsort.yaml` and `tracktrack.yaml` estimate camera motion with sparse optical flow, which adds about 6
   to 9 ms per frame in wasm. The other trackers add under 0.1 ms, so `bytetrack.yaml` is the lightest choice for a live
   webcam.
 - ReID appearance matching runs only in the native crate, and is off by default in Ultralytics too. Custom tracker YAML

@@ -240,7 +240,7 @@ export interface PredictOptions {
 export interface TrackOptions extends PredictOptions {
   /**
    * Tracker: `"botsort.yaml"`, `"bytetrack.yaml"`, `"ocsort.yaml"`, `"deepocsort.yaml"`, `"fasttrack.yaml"`,
-   * `"ultralytics-tracker.yaml"` or `"tracktrack.yaml"` (default, like Ultralytics). Changing it starts new tracks.
+   * `"tracktrack.yaml"` or `"ultralytics-tracker.yaml"` (default, like Ultralytics). Changing it starts new tracks.
    */
   tracker?: string;
 }
@@ -745,7 +745,7 @@ export class YOLO {
    * @param options The {@link predict} options and the tracker.
    */
   async track(image: ImageInput, options?: TrackOptions): Promise<Results> {
-    return this.run(image, options, options?.tracker ?? "tracktrack.yaml");
+    return this.run(image, options, options?.tracker ?? "ultralytics-tracker.yaml");
   }
 
   /** Forget the tracks of {@link track}, so the next frame starts a new video. */
