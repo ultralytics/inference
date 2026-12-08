@@ -26,6 +26,9 @@ pub enum TrackerType {
     /// track-aware initialization.
     #[default]
     TrackTrack,
+    /// `Ultralytics Tracker 1`: a damped motion filter that weighs each detection by its
+    /// visibility and score. It matches by motion alone, as an ONNX model has no native features.
+    Ut1,
 }
 
 impl FromStr for TrackerType {
@@ -41,8 +44,9 @@ impl FromStr for TrackerType {
             "deepocsort" => Ok(Self::DeepOcSort),
             "fasttrack" => Ok(Self::FastTrack),
             "tracktrack" => Ok(Self::TrackTrack),
+            "ut1" => Ok(Self::Ut1),
             _ => Err(format!(
-                "Unknown tracker '{s}', expected botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
+                "Unknown tracker '{s}', expected ut1, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
             )),
         }
     }
@@ -106,6 +110,8 @@ pub struct TrackerConfig {
     pub new_track_thresh: f32,
     /// Frames a lost track is kept for.
     pub track_buffer: u32,
+    /// `Ut1`: seconds an unobserved track is kept for.
+    pub max_age: f32,
     /// Highest matching cost of the first association.
     pub match_thresh: f32,
     /// Weigh the `IoU` by the detection score when matching.
@@ -184,6 +190,7 @@ impl From<TrackerType> for TrackerConfig {
             track_low_thresh: 0.1,
             new_track_thresh: 0.25,
             track_buffer: 30,
+            max_age: 10.0,
             match_thresh: 0.8,
             fuse_score: true,
             gmc_method: GmcMethod::SparseOptFlow,
@@ -220,6 +227,10 @@ impl From<TrackerType> for TrackerConfig {
                 new_track_thresh: 0.3,
                 gmc_method: GmcMethod::None,
                 appearance_thresh: 0.9,
+                ..base
+            },
+            TrackerType::Ut1 => Self {
+                new_track_thresh: 0.55,
                 ..base
             },
             TrackerType::TrackTrack => Self {
@@ -289,7 +300,7 @@ impl TrackerConfig {
                 v => v,
             };
             set_keys!(config, key, value;
-                track_high_thresh, track_low_thresh, new_track_thresh, track_buffer, match_thresh,
+                track_high_thresh, track_low_thresh, new_track_thresh, track_buffer, max_age, match_thresh,
                 fuse_score, gmc_method, with_reid, model, proximity_thresh, appearance_thresh,
                 delta_t, inertia, use_byte, alpha_fixed_emb, reset_velocity_offset_occ,
                 reset_pos_offset_occ, enlarge_bbox_occ, dampen_motion_occ,
