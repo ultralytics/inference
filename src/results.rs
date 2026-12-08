@@ -331,6 +331,9 @@ pub struct Results {
     pub colors: Arc<[Color]>,
     /// Path to the source image/video.
     pub path: String,
+    /// The detector features of each box, one row per box, which the model samples for a tracker
+    /// that matches them from a `features` output and `Tracker::update` takes.
+    pub feats: Option<Array2<f32>>,
 }
 
 /// Format the class IDs in `cls` as a summary like `"4 persons, 1 bus"`.
@@ -400,6 +403,7 @@ impl Results {
             names,
             colors: Arc::default(),
             path,
+            feats: None,
         }
     }
 

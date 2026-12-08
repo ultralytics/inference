@@ -1,9 +1,9 @@
 // Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
 //! `Ultralytics Tracker`: an online filter over a damped constant velocity box whose
-//! observations are weighed by visibility, confidence and the scene. The Ultralytics tracker also
-//! matches the native detector features of four box points, which an ONNX model does not output,
-//! so this port matches by motion alone like Ultralytics does for backends without them.
+//! observations are weighed by visibility, confidence and the scene. It also matches the native
+//! detector features of four box points when the model outputs them, and by motion alone when it
+//! does not.
 
 use ndarray::Array2;
 
@@ -104,6 +104,34 @@ struct Ut {
     peak: f64,
     confidence: f64,
     confidence_integral: f64,
+    /// The appearance of the latest trusted observation, once there is one.
+    app: Option<App>,
+}
+
+/// The online mean and variance of a track's normalized detector features.
+#[derive(Debug, Clone)]
+struct App {
+    mean: Vec<f64>,
+    var: Vec<f64>,
+    /// Seconds of the latest trusted observation.
+    time: f64,
+}
+
+impl App {
+    /// Move toward the features of `d` at `rate`, less where its point is hidden.
+    fn learn(&mut self, d: &Det, rate: f64, time: f64) {
+        let dim = d.feat.len();
+        for c in 0..dim {
+            let trust = d
+                .quad
+                .map_or(1.0, |q| 1.0 - 0.75 * (1.0 - q[c / (dim / 4)]));
+            let alpha = rate * trust;
+            let diff = d.feat[c] - self.mean[c];
+            self.mean[c] += alpha * diff;
+            self.var[c] = (1.0 - alpha) * (self.var[c] + alpha * diff * diff);
+        }
+        self.time = time;
+    }
 }
 
 impl Ut {
@@ -198,6 +226,10 @@ struct Det {
     /// Trust in the left, top, right and bottom edges, below 1 where an edge is hidden.
     low: V2,
     high: V2,
+    /// Normalized detector features, empty without them.
+    feat: Vec<f64>,
+    /// Visibility of the four sampled points, which is known for axis-aligned boxes.
+    quad: Option<V4>,
 }
 
 /// The tracker state of one video.
@@ -207,6 +239,8 @@ pub(super) struct UltralyticsTracker {
     next_id: u64,
     time: f64,
     confidence_scale: f64,
+    /// The running mean and between-object variance of the features of the scene.
+    scene: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 impl UltralyticsTracker {
@@ -387,6 +421,7 @@ impl UltralyticsTracker {
         low_thresh: f64,
     ) -> Vec<i64> {
         let (overlap, mut score, gate) = self.geometry(dets, ext);
+        self.appearance(dets, &overlap, &gate, &mut score);
         let (h, w) = (shape.0 as f64, shape.1 as f64);
         for (i, t) in self.tracks.iter().enumerate() {
             let age = self.time - t.last;
@@ -472,8 +507,133 @@ impl UltralyticsTracker {
                 }
             }
         }
+        self.challenge(&mut matched, dets, &overlap, &score, &weak);
         self.defer_ambiguous(&mut matched, &mature, ext, dets, &overlap, &score);
         matched
+    }
+
+    /// Add the appearance gain to the score of every gated pair that needs it: a detection that
+    /// several tracks gate, or a track that missed the last frame.
+    fn appearance(
+        &self,
+        dets: &[Det],
+        overlap: &Array2<f64>,
+        gate: &Array2<bool>,
+        score: &mut Array2<f64>,
+    ) {
+        let Some((background, between)) = &self.scene else {
+            return;
+        };
+        let dim = background.len();
+        let d = dim as f64;
+        let scene: Vec<f64> = between.iter().map(|b| b.max(0.08 / d)).collect();
+        let other: Vec<Vec<f64>> = dets
+            .iter()
+            .map(|det| {
+                (0..dim)
+                    .map(|c| ((det.feat[c] - background[c]).powi(2) / (3.0 * scene[c])).ln_1p())
+                    .collect()
+            })
+            .collect();
+        let mut evidence = vec![0.0; dim];
+        for (i, t) in self.tracks.iter().enumerate() {
+            let Some(app) = &t.app else { continue };
+            let discount = (-(self.time - t.last) * 0.15).exp();
+            let grown = 1.0 + self.time - app.time;
+            let var: Vec<f64> = (0..dim)
+                .map(|c| (app.var[c].max(0.06 / d) * grown).max(0.08 * scene[c]))
+                .collect();
+            for (j, det) in dets.iter().enumerate() {
+                let crowded = || gate.column(j).iter().filter(|&&g| g).count() > 1;
+                if !gate[[i, j]] || !(t.missed > 0 || crowded()) {
+                    continue;
+                }
+                let scale = (1.0 - overlap[[i, j]]).max(0.3);
+                // The largest possible gain cannot help a pair below the match threshold.
+                let penalty = 0.25 * (0.6 - det.conf).max(0.0);
+                if (score[[i, j]] + 0.28 * scale) * discount - penalty <= 0.249_999 {
+                    continue;
+                }
+                for c in 0..dim {
+                    let same = ((det.feat[c] - app.mean[c]).powi(2) / (3.0 * var[c])).ln_1p();
+                    evidence[c] = 0.5 * (scene[c] / var[c]).ln() + 2.0 * (other[j][c] - same);
+                }
+                let mean = |part: &[f64]| part.iter().sum::<f64>() / part.len() as f64;
+                let total = det.quad.map_or_else(
+                    || mean(&evidence),
+                    |q| {
+                        let trust = q.map(|v| 1.0 - 0.9 * (1.0 - v));
+                        let parts = evidence.chunks(dim / 4).zip(trust);
+                        parts.map(|(p, r)| mean(p) * r).sum::<f64>() / trust.iter().sum::<f64>()
+                    },
+                );
+                score[[i, j]] += 0.4 * ((0.5 + total).clamp(0.0, 1.0) - 0.3) * scale;
+            }
+        }
+    }
+
+    /// Let a recently lost track challenge an active match when both geometry and appearance
+    /// agree.
+    fn challenge(
+        &self,
+        matched: &mut [i64],
+        dets: &[Det],
+        overlap: &Array2<f64>,
+        score: &Array2<f64>,
+        weak: &[bool],
+    ) {
+        let observed: Vec<usize> = (0..dets.len()).filter(|&j| matched[j] >= 0).collect();
+        let mut dormant: Vec<bool> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let age = self.time - t.last;
+                t.mature() && t.missed > 0 && (0.15..=1.3).contains(&age) && t.app.is_some()
+            })
+            .collect();
+        for &j in &observed {
+            dormant[matched[j] as usize] = false;
+        }
+        let challengers: Vec<usize> = (0..dormant.len()).filter(|&i| dormant[i]).collect();
+        if challengers.is_empty() || observed.is_empty() {
+            return;
+        }
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let similarity = |i: usize, j: usize| {
+            let m = &self.tracks[i]
+                .app
+                .as_ref()
+                .expect("tracks have features")
+                .mean;
+            dot(m, &dets[j].feat) / dot(m, m).sqrt().max(1e-8)
+        };
+        let mut gain = Array2::zeros((challengers.len(), observed.len()));
+        for (a, &i) in challengers.iter().enumerate() {
+            let age = self.time - self.tracks[i].last;
+            for (b, &j) in observed.iter().enumerate() {
+                let inc = matched[j] as usize;
+                let active = &self.tracks[inc];
+                let advantage = score[[i, j]] - score[[inc, j]] - 0.02 - 0.02 * age;
+                let viable = active.mature()
+                    && active.missed == 0
+                    && !weak[j]
+                    && active.app.is_some()
+                    && overlap[[i, j]] >= 0.30
+                    && overlap[[i, j]] - overlap[[inc, j]] >= 0.04
+                    && advantage > 0.0;
+                if viable {
+                    let lost = similarity(i, j);
+                    if lost >= 0.60 && lost - similarity(inc, j) >= 0.055 {
+                        gain[[a, b]] = advantage;
+                    }
+                }
+            }
+        }
+        for (a, b) in maximize(&gain) {
+            if gain[[a, b]] > 0.0 {
+                matched[observed[b]] = challengers[a] as i64;
+            }
+        }
     }
 
     /// Defer an observation while two recent identities plausibly explain it.
@@ -560,6 +720,33 @@ impl UltralyticsTracker {
         )
     }
 
+    /// Fold the features of the trusted detections into the mean and the between-object variance
+    /// of the scene.
+    fn observe_scene(&mut self, dets: &[Det], low_thresh: f64, dt: f64) {
+        let rows: Vec<&Vec<f64>> = (dets.iter())
+            .filter(|d| d.conf >= low_thresh && !d.feat.is_empty())
+            .map(|d| &d.feat)
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let n = rows.len() as f64;
+        let mean: Vec<f64> = (0..rows[0].len())
+            .map(|c| rows.iter().map(|r| r[c]).sum::<f64>() / n)
+            .collect();
+        let Some((background, between)) = &mut self.scene else {
+            self.scene = Some((mean.clone(), vec![0.5 / mean.len() as f64; mean.len()]));
+            return;
+        };
+        let gain = -(-dt).exp_m1();
+        for c in 0..mean.len() {
+            let delta = mean[c] - background[c];
+            let var = rows.iter().map(|r| (r[c] - mean[c]).powi(2)).sum::<f64>() / n;
+            between[c] = (1.0 - gain) * between[c] + gain * (var + (1.0 - gain) * delta * delta);
+            background[c] += gain * delta;
+        }
+    }
+
     /// Fold the accepted observation `d` into track `k`.
     fn update_match(&mut self, k: usize, d: &Det, reliable: bool, evidence: f64, dt: f64) {
         let time = self.time;
@@ -616,6 +803,19 @@ impl UltralyticsTracker {
                 vel_gain[i] = prior_cross[i] * diagonal[i] / det[i];
             }
         }
+        if reliable && !d.feat.is_empty() {
+            // Downweight appearance updates from low-confidence or poorly localized observations.
+            let innovation: f64 = (0..2).map(|i| delta[i] * delta[i] / total[i]).sum();
+            let rate = (1.0 / (1.0 + f64::from(t.hits))).max(0.12)
+                * (0.25 + d.conf - 0.12 * innovation).clamp(0.10, 1.0);
+            let dim = d.feat.len();
+            let app = t.app.get_or_insert_with(|| App {
+                mean: d.feat.clone(),
+                var: vec![0.3 / dim as f64; dim],
+                time,
+            });
+            app.learn(d, rate, time);
+        }
         let norm = [0, 1].map(|i| (delta[i] / total[i].sqrt()).clamp(-3.0, 3.0));
         let alpha = -(-dt / INNOVATION_TIME).exp_m1() * r * f64::from(u8::from(t.missed == 1));
         for i in 0..4 {
@@ -649,7 +849,8 @@ impl UltralyticsTracker {
 
     /// Advance the tracks by `dt` seconds over a frame of `shape` and return the confirmed
     /// ones. `warp` is the camera motion since the last frame, `low`, `new` and `max_age` the
-    /// `track_low_thresh`, `new_track_thresh` and `max_age` settings.
+    /// `track_low_thresh`, `new_track_thresh` and `max_age` settings. `feats` holds the detector
+    /// features of every box, and whether the boxes are axis-aligned.
     #[allow(clippy::too_many_lines)]
     pub(super) fn update(
         &mut self,
@@ -658,6 +859,7 @@ impl UltralyticsTracker {
         warp: &Warp,
         dt: f64,
         (low_thresh, new_thresh, max_age): (f64, f64, f64),
+        feats: Option<(&Array2<f32>, bool)>,
     ) -> Vec<Hit> {
         self.time += dt;
         let floor = low_thresh.min(f64::from(RECOVERY_FLOOR));
@@ -703,6 +905,11 @@ impl UltralyticsTracker {
         let mut dets: Vec<Det> = idx
             .iter()
             .map(|&i| {
+                let feat = feats.map_or_else(Vec::new, |(f, _)| {
+                    let row: Vec<f64> = f.row(i).iter().map(|&v| f64::from(v)).collect();
+                    let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-8);
+                    row.into_iter().map(|v| v / norm).collect()
+                });
                 let b = boxes[i].map(f64::from);
                 let size = [(b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0)];
                 Det {
@@ -718,6 +925,8 @@ impl UltralyticsTracker {
                     label: label[i] as i64,
                     low: [1.0; 2],
                     high: [1.0; 2],
+                    feat,
+                    quad: None,
                 }
             })
             .collect();
@@ -734,12 +943,19 @@ impl UltralyticsTracker {
             }
             if !dets.is_empty() {
                 Self::visibility(&mut dets, shape);
+                if feats.is_some_and(|(f, axis_aligned)| axis_aligned && f.ncols() % 4 == 0) {
+                    for d in &mut dets {
+                        let ([l0, l1], [h0, h1]) = (d.low, d.high);
+                        d.quad = Some([l0 * l1, h0 * l1, l0 * h1, h0 * h1]);
+                    }
+                }
                 matched = self.associate(&dets, &ext, shape, low_thresh);
             }
             for t in &mut self.tracks {
                 t.missed += 1;
             }
         }
+        self.observe_scene(&dets, low_thresh, dt);
         let evidence =
             |c: f64| -0.5 * (-dt / 0.5).exp_m1() * (calibrated(c) - 0.4).clamp(-0.5, 0.5);
         for (j, d) in dets.iter().enumerate() {
@@ -788,6 +1004,11 @@ impl UltralyticsTracker {
                 peak: d.conf,
                 confidence: d.conf,
                 confidence_integral: evidence(d.conf),
+                app: (!d.feat.is_empty()).then(|| App {
+                    mean: d.feat.clone(),
+                    var: vec![0.3 / d.feat.len() as f64; d.feat.len()],
+                    time,
+                }),
             });
             matched[j] = (self.tracks.len() - 1) as i64;
             self.next_id += 1;
@@ -856,6 +1077,7 @@ mod tests {
             &IDENTITY,
             1.0 / 30.0,
             (0.1, 0.55, 10.0),
+            None,
         )
     }
 
@@ -904,6 +1126,7 @@ mod tests {
             &IDENTITY,
             11.0,
             (0.1, 0.55, 10.0),
+            None,
         );
         assert!(t.is_empty());
         assert_eq!(step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]).len(), 0);
@@ -916,6 +1139,7 @@ mod tests {
             &IDENTITY,
             dt,
             (0.1, 0.55, 10.0),
+            None,
         );
     }
 
@@ -939,6 +1163,8 @@ mod tests {
             label,
             low: [1.0; 2],
             high: [1.0; 2],
+            feat: Vec::new(),
+            quad: None,
         }
     }
 
@@ -1067,6 +1293,7 @@ mod tests {
                 w,
                 1.0 / 30.0,
                 (0.1, 0.55, 10.0),
+                None,
             )
         };
         assert_eq!(moved(&mut t, &pan).len(), 1);
@@ -1138,5 +1365,43 @@ mod tests {
         let (scale, started) = born(50);
         assert!(scale > 1.5, "{scale}");
         assert_eq!(started, 1);
+    }
+
+    /// Two tracked boxes 20 pixels apart, then one box midway that shows the features `hot`.
+    fn midway_id(hot: usize) -> Vec<u64> {
+        let mut t = UltralyticsTracker::new();
+        let feat = |hot: usize| {
+            (0..64)
+                .map(|c| ((c * 7 + hot * 13) % 11) as f32 + 1.0)
+                .collect::<Vec<_>>()
+        };
+        let mut last = Vec::new();
+        for frame in 0..12 {
+            let (boxes, rows): (&[[f32; 4]], _) = if frame < 8 {
+                (
+                    &[[100.0, 100.0, 150.0, 200.0], [120.0, 100.0, 170.0, 200.0]],
+                    vec![feat(1), feat(2)],
+                )
+            } else {
+                (&[[110.0, 100.0, 160.0, 200.0]], vec![feat(hot)])
+            };
+            let feats = Array2::from_shape_vec((rows.len(), 64), rows.concat()).unwrap();
+            let hits = t.update(
+                (boxes, &[0.9, 0.85][..boxes.len()], &[0.0; 2][..boxes.len()]),
+                (480, 640),
+                &IDENTITY,
+                1.0 / 30.0,
+                (0.1, 0.55, 10.0),
+                Some((&feats, true)),
+            );
+            last = hits.iter().map(|h| h.id).collect();
+        }
+        last
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_follows_appearance_between_two_tracks() {
+        assert_eq!(midway_id(1), [1]);
+        assert_eq!(midway_id(2), [2]);
     }
 }

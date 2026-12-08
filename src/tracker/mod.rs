@@ -420,6 +420,13 @@ impl Tracker {
         }
     }
 
+    /// Whether the tracker matches the detector features of [`Results::feats`], which
+    /// [`YOLOModel`] then samples.
+    #[must_use]
+    pub fn uses_features(&self) -> bool {
+        self.config.tracker_type == TrackerType::UltralyticsTracker && self.config.with_reid
+    }
+
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
     /// `TrackTrack` recovers boxes from it on NMS detection and OBB models, like Ultralytics.
     #[must_use]
@@ -453,6 +460,7 @@ impl Tracker {
         loose: Option<&Results>,
     ) -> Result<Option<Vec<usize>>> {
         let kind = self.config.tracker_type;
+        let feats = result.feats.take();
         let rows = detections(result);
         if rows.is_none()
             && (result.semantic_mask.is_some() || result.depth.is_some() || result.probs.is_some())
@@ -469,7 +477,8 @@ impl Tracker {
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
         if kind == TrackerType::UltralyticsTracker {
-            return Ok(self.step_ultralytics(result, &rows, warp));
+            let feats = feats.filter(|f| f.nrows() == n);
+            return Ok(self.step_ultralytics(result, &rows, warp, feats.as_ref()));
         }
 
         // High and low score rows; `TrackTrack` keeps degenerate boxes, the others drop them
@@ -552,6 +561,7 @@ impl Tracker {
         result: &mut Results,
         rows: &[Row],
         warp: Option<Warp>,
+        feats: Option<&Array2<f32>>,
     ) -> Option<Vec<usize>> {
         let boxes = xyxy_rows(result);
         let conf: Vec<f32> = rows.iter().map(|r| r.2).collect();
@@ -570,6 +580,7 @@ impl Tracker {
             &warp,
             self.frame_dt * gap,
             limits,
+            feats.map(|f| (f, rows.iter().all(|r| r.1.is_none()))),
         );
         if hits.is_empty() && self.still {
             return None;

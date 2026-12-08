@@ -231,6 +231,7 @@ impl From<TrackerType> for TrackerConfig {
             },
             TrackerType::UltralyticsTracker => Self {
                 new_track_thresh: 0.55,
+                with_reid: true,
                 ..base
             },
             TrackerType::TrackTrack => Self {

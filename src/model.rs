@@ -127,6 +127,9 @@ struct GraphIo {
     _allocator: ort::memory::Allocator,
 }
 
+/// The output that holds the finest detector feature map of an export with `features`.
+const FEATURES: &str = "features";
+
 /// Written during a CUDA graph capture (CUDA's global mode), read around every other GPU call.
 #[cfg(feature = "cuda-preprocess")]
 static GPU_WORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -162,6 +165,7 @@ fn gpu_work() -> std::sync::RwLockReadGuard<'static, ()> {
 /// let results = model.predict("image.jpg").unwrap();
 /// println!("Found {} detections", results.len());
 /// ```
+#[allow(clippy::struct_excessive_bools)]
 pub struct YOLOModel {
     /// Bindings and their input must drop before the session and its CUDA stream.
     #[cfg(feature = "cuda-preprocess")]
@@ -205,6 +209,9 @@ pub struct YOLOModel {
     /// While a tracker asks for it, the NMS `IoU` of a second postprocess of each image, whose
     /// result follows the image's own one ([`crate::tracker::Tracker::loose_iou`]).
     pub(crate) loose_iou: Option<f32>,
+    /// While a tracker matches detector features, whether a `features` output is sampled for each
+    /// result ([`crate::tracker::Tracker::uses_features`]).
+    pub(crate) track_features: bool,
 }
 
 #[allow(
@@ -745,6 +752,7 @@ impl YOLOModel {
             #[cfg(feature = "track")]
             track_conf: None,
             loose_iou: None,
+            track_features: false,
             fp16_input,
             execution_provider: provider_name.to_string(),
             is_dynamic,
@@ -833,6 +841,7 @@ impl YOLOModel {
             #[cfg(feature = "track")]
             track_conf: None,
             loose_iou: None,
+            track_features: false,
             fp16_input: false,
             execution_provider: "OpenVINO".to_owned(),
             is_dynamic: false,
@@ -1121,6 +1130,7 @@ impl YOLOModel {
         speed: &Speed,
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
+        features: Option<&(&[f32], Vec<usize>)>,
     ) -> Vec<Vec<Results>> {
         let start_postprocess = Instant::now();
         // Each image decodes independently, so a batch fans out across cores.
@@ -1149,9 +1159,12 @@ impl YOLOModel {
                 };
                 let loose = loose_iou
                     .map(|iou| post(&config.clone().with_iou(iou), Array3::zeros((0, 0, 3))));
-                std::iter::once(post(config, orig_img))
-                    .chain(loose)
-                    .collect()
+                let mut main = post(config, orig_img);
+                if let Some(f) = features {
+                    let (data, shape) = &Self::slice_batch_output(std::slice::from_ref(f), i)[0];
+                    main.feats = crate::postprocessing::sample_features(data, shape, &main, pre);
+                }
+                std::iter::once(main).chain(loose).collect()
             })
             .collect();
         Self::apply_postprocess_time(batch_results, start_postprocess)
@@ -1212,6 +1225,7 @@ impl YOLOModel {
         speed: &Speed,
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
+        sample_features: bool,
     ) -> Result<Vec<Vec<Results>>> {
         let output = |name: &String| {
             outputs
@@ -1240,22 +1254,29 @@ impl YOLOModel {
                 config,
             ));
         }
-        let bufs = output_names
-            .iter()
-            .map(|name| {
-                let output = output(name)?;
-                if let Ok((shape, data)) = output.try_extract_tensor::<f32>() {
-                    return Ok((std::borrow::Cow::Borrowed(data), shape_to_usize(shape)));
-                }
-                let (shape, data) = output.try_extract_tensor::<f16>().map_err(|e| {
-                    InferenceError::InferenceError(format!("Failed to extract output: {e}"))
-                })?;
-                let converted = half::slice::HalfFloatSliceExt::to_f32_vec(data);
-                Ok((std::borrow::Cow::Owned(converted), shape_to_usize(shape)))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let extract = |name: &String| {
+            let output = output(name)?;
+            if let Ok((shape, data)) = output.try_extract_tensor::<f32>() {
+                return Ok((std::borrow::Cow::Borrowed(data), shape_to_usize(shape)));
+            }
+            let (shape, data) = output.try_extract_tensor::<f16>().map_err(|e| {
+                InferenceError::InferenceError(format!("Failed to extract output: {e}"))
+            })?;
+            let converted = half::slice::HalfFloatSliceExt::to_f32_vec(data);
+            Ok((std::borrow::Cow::Owned(converted), shape_to_usize(shape)))
+        };
+        // The `features` output is read only for a tracker that matches it.
+        let (features, heads): (Vec<_>, Vec<_>) = output_names.iter().partition(|n| *n == FEATURES);
+        let bufs = heads.into_iter().map(extract).collect::<Result<Vec<_>>>()?;
+        let feature_buf = features
+            .into_iter()
+            .filter(|_| sample_features)
+            .map(extract)
+            .next()
+            .transpose()?;
         let views: Vec<(&[f32], Vec<usize>)> =
             bufs.iter().map(|(b, s)| (b.as_ref(), s.clone())).collect();
+        let feature_view = feature_buf.as_ref().map(|(b, s)| (b.as_ref(), s.clone()));
         Ok(Self::postprocess_batch_results(
             &views,
             metadata,
@@ -1266,6 +1287,7 @@ impl YOLOModel {
             speed,
             inference_shape,
             loose_iou,
+            feature_view.as_ref(),
         ))
     }
 
@@ -1616,8 +1638,11 @@ impl YOLOModel {
             self.config.confidence_threshold = conf;
         }
         self.loose_iou = (self.tracker.as_ref()).and_then(|(_, t)| t.loose_iou(&self.metadata));
+        self.track_features = (self.tracker.as_ref()).is_some_and(|(_, t)| t.uses_features())
+            && self.config.tile.is_none();
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
+        self.track_features = false;
         let mut results = results?;
         let loose = results.drain(1..).next();
         if let (Some((_, t)), Some(result)) = (&mut self.tracker, results.first_mut()) {
@@ -1987,11 +2012,15 @@ impl YOLOModel {
         let inference_shape = (dst_h as u32, dst_w as u32);
         let Some(outputs) = &outputs else {
             // The graph run left every output in `graph_io`'s host copies.
-            let views: Vec<(&[f32], Vec<usize>)> = graph_mut(&mut self.graph_io)
+            let (features, views): (Vec<_>, Vec<_>) = graph_mut(&mut self.graph_io)
                 .into_iter()
                 .flat_map(|g| &g.outputs)
-                .map(|(_, d, s)| (d.as_slice(), s.clone()))
-                .collect();
+                .zip(&self.output_names)
+                .map(|((_, d, s), name)| (name == FEATURES, (d.as_slice(), s.clone())))
+                .partition(|(is_features, _)| *is_features);
+            let views: Vec<_> = views.into_iter().map(|(_, v)| v).collect();
+            let feature_view =
+                (features.into_iter().next().filter(|_| self.track_features)).map(|(_, v)| v);
             return Ok(Self::postprocess_batch_results(
                 &views,
                 &self.metadata,
@@ -2002,6 +2031,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
+                feature_view.as_ref(),
             ));
         };
         Self::postprocess_outputs(
@@ -2016,6 +2046,7 @@ impl YOLOModel {
             &speed,
             inference_shape,
             self.loose_iou,
+            self.track_features,
         )
     }
 
@@ -2199,6 +2230,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
+                None,
             ));
         }
 
@@ -2243,6 +2275,7 @@ impl YOLOModel {
             &speed,
             inference_shape,
             self.loose_iou,
+            self.track_features,
         )
     }
 
