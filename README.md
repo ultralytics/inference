@@ -307,7 +307,10 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ul
 `fasttrack`, `tracktrack`, `ultralytics-tracker`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
 `ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
-`model: auto`. Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+`model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+
+`ultralytics-tracker` matches by motion alone, and also by detector appearance when the ONNX model has a `features` output,
+which Ultralytics exports with `model.model.features = True` before `model.export(format="onnx")`.
 
 `--help` and `--version` are also supported as standard flag aliases.
 
