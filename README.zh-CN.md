@@ -659,7 +659,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
-│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker (motion only)
+│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker
 │   │   ├── config.rs       # TrackerType、TrackerConfig 和 YAML 配置
 │   │   ├── kalman_filter.rs # 卡尔曼滤波器
 │   │   ├── matching.rs     # 代价矩阵和 LAPJV 分配

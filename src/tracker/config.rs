@@ -25,8 +25,8 @@ pub enum TrackerType {
     /// `TrackTrack`: iterative association over a combined cost, with
     /// track-aware initialization.
     TrackTrack,
-    /// `Ultralytics Tracker`, the Ultralytics default: a damped motion filter that weighs each detection by its
-    /// visibility and score. It matches by motion alone, as an ONNX model has no native features.
+    /// `Ultralytics Tracker`, the Ultralytics default: a damped motion filter that weighs each
+    /// detection by its visibility and score.
     #[default]
     UltralyticsTracker,
 }
