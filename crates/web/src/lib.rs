@@ -939,6 +939,13 @@ fn decode_views(
     config: &InferenceConfig,
     (pre, orig_img, speed, inference_shape): (&PreprocessResult, Array3<u8>, Speed, (u32, u32)),
 ) -> Result<(Results, Vec<u8>), JsError> {
+    let recover = (tracker.as_ref())
+        .filter(|_| m.task == Task::Detect)
+        .map(|t| InferenceConfig {
+            confidence_threshold: t.detector_conf(config.confidence_threshold),
+            ..config.clone()
+        });
+    let config = recover.as_ref().unwrap_or(config);
     let loose = (tracker.as_ref().and_then(|t| t.loose_iou(m)))
         .map(|iou| loose_results(views.clone(), m, pre, config, iou, inference_shape));
     let (tracking, mut masks, mut overlay) = (tracker.is_some(), Vec::new(), Vec::new());

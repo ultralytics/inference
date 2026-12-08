@@ -116,7 +116,7 @@ pub struct TrackerConfig {
     pub match_thresh: f32,
     /// Weigh the `IoU` by the detection score when matching.
     pub fuse_score: bool,
-    /// Camera motion compensation (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`).
+    /// Camera motion compensation (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`, `Ultralytics Tracker`).
     pub gmc_method: GmcMethod,
     /// Match by appearance too (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`).
     pub with_reid: bool,
@@ -320,6 +320,16 @@ mod tests {
     fn test_tracker_config_parsing() {
         assert_eq!("bytetrack.yaml".parse(), Ok(TrackerType::ByteTrack));
         assert_eq!("BoTSORT".parse(), Ok(TrackerType::BotSort));
+        assert_eq!(
+            "ultralytics-tracker.yaml".parse(),
+            Ok(TrackerType::UltralyticsTracker)
+        );
+        assert_eq!(
+            TrackerConfig::from_yaml("tracker_type: ultralytics-tracker\nmax_age: 4.5")
+                .unwrap()
+                .max_age,
+            4.5
+        );
         assert!("sort".parse::<TrackerType>().is_err());
         let c = TrackerConfig::from_yaml(
             "tracker_type: deepocsort # comment\ntrack_buffer: 60\nwith_reid: True\nmodel: auto\n",

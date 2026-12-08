@@ -145,7 +145,8 @@ frame();
   `id`, as in Ultralytics (`ultralytics-tracker.yaml` returns none until a track is confirmed). `obb` gets `id` the same way, and segmentation masks and pose
   keypoints follow the kept boxes.
 - `model.resetTracker()` forgets every track. Call it before a new video, and between unrelated images: a single image
-  works too, but on its own it only numbers the objects `1..N`.
+  works too, but on its own it only numbers the objects `1..N` (`ultralytics-tracker.yaml` returns no boxes for a single
+  image, since a track needs several frames to be confirmed).
 - Semantic segmentation, depth and classification models have nothing to track and return what `predict()` returns.
 - `botsort.yaml`, `tracktrack.yaml` and `ultralytics-tracker.yaml` estimate camera motion with sparse optical flow, which adds about 6
   to 9 ms per frame in wasm. The other trackers add under 0.1 ms, so `bytetrack.yaml` is the lightest choice for a live

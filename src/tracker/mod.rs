@@ -15,7 +15,7 @@
 //!
 //! let mut model = YOLOModel::load("yolo26n.onnx")?;
 //! for frame in ["frame1.jpg", "frame2.jpg"] {
-//!     let results = model.track(frame, "tracktrack.yaml")?;
+//!     let results = model.track(frame, "ultralytics-tracker.yaml")?;
 //!     println!("{:?}", results[0].boxes.as_ref().and_then(|b| b.id()));
 //! }
 //! # Ok::<(), ultralytics_inference::InferenceError>(())
@@ -389,9 +389,10 @@ impl Tracker {
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
-    /// seconds into frames, as 1/30 s apart until it is set, or when `fps` is not positive.
+    /// seconds into frames, as 1/30 s apart until it is set, or when `fps` is not in `(0, 1000)`.
     pub fn set_fps(&mut self, fps: f32) {
-        self.frame_dt = 1.0 / f64::from(if fps > 0.0 { fps } else { 30.0 });
+        let known = fps.is_finite() && fps > 0.0 && fps < 1000.0;
+        self.frame_dt = 1.0 / f64::from(if known { fps } else { 30.0 });
     }
 
     /// Set the source frames since the previous update, which a webcam skips when inference is
@@ -407,11 +408,12 @@ impl Tracker {
     }
 
     /// The confidence to detect with when asked for `conf`: `Ultralytics Tracker` lowers it to
-    /// the faint detections it recovers tracks from, as Ultralytics does.
+    /// the faint detections it recovers tracks from on video, as Ultralytics does.
     #[must_use]
     pub fn detector_conf(&self, conf: f32) -> f32 {
         let low = self.config.track_low_thresh;
-        if self.config.tracker_type == TrackerType::UltralyticsTracker && conf <= low {
+        if self.config.tracker_type == TrackerType::UltralyticsTracker && !self.still && conf <= low
+        {
             conf.min(ultralytics_tracker::RECOVERY_FLOOR)
         } else {
             conf
@@ -561,11 +563,12 @@ impl Tracker {
             f64::from(c.max_age),
         );
         let warp = warp.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let gap = std::mem::replace(&mut self.gap, 1.0);
         let hits = self.ultralytics.update(
             (&boxes, &conf, &cls),
             (result.orig_shape.0 as usize, result.orig_shape.1 as usize),
             &warp,
-            self.frame_dt * self.gap,
+            self.frame_dt * gap,
             limits,
         );
         if hits.is_empty() && self.still {
@@ -716,6 +719,18 @@ mod tests {
         assert!((tracker.gap - 1.0).abs() < 1e-12);
         tracker.set_gap(4);
         assert!((tracker.frame_dt * tracker.gap - 4.0 / 30.0).abs() < 1e-12);
+        // One update spends the gap, so the next frame advances by one frame again.
+        tracker.update(&mut frame(&[]), None).unwrap();
+        assert!((tracker.gap - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_detects_fainter_boxes_on_video_only() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        assert!((tracker.detector_conf(0.1) - 0.065).abs() < 1e-6);
+        assert!((tracker.detector_conf(0.25) - 0.25).abs() < 1e-6);
+        tracker.set_still(true);
+        assert!((tracker.detector_conf(0.1) - 0.1).abs() < 1e-6);
     }
 
     #[test]
@@ -727,8 +742,10 @@ mod tests {
         assert!(slow.frame_dt > fast.frame_dt * 3.9);
         fast.reset();
         assert!((fast.frame_dt - 1.0 / 60.0).abs() < 1e-12);
-        fast.set_fps(0.0);
-        assert!((fast.frame_dt - 1.0 / 30.0).abs() < 1e-12);
+        for bad in [0.0, f32::INFINITY, f32::NAN, 1000.0] {
+            fast.set_fps(bad);
+            assert!((fast.frame_dt - 1.0 / 30.0).abs() < 1e-12, "{bad}");
+        }
     }
 
     #[test]

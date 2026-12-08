@@ -397,6 +397,7 @@ fn test_track_video_with_every_tracker() {
         ("yolo26n.onnx", "deepocsort", None),
         ("yolo26n.onnx", "fasttrack", None),
         ("yolo26n.onnx", "tracktrack", None),
+        ("yolo26n.onnx", "ultralytics-tracker", None),
         ("yolo26n-seg.onnx", "bytetrack", None),
         // Text boxes are oriented, and tiles cut each frame into overlapping windows.
         ("yolo26n-text.onnx", "tracktrack", Some(0)),

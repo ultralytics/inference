@@ -738,7 +738,7 @@ export class YOLO {
   /**
    * Run inference on the next frame of a video and track its objects, like Ultralytics
    * `model.track(persist=True)`: tracks carry over between calls and every tracked box gets an
-   * `id` (a frame with no track to show keeps its boxes without one, as in Ultralytics). Confidence defaults to `0.1` here, as in Ultralytics. Call {@link resetTracker}
+   * `id` (a frame with no track to show keeps its boxes without one, as in Ultralytics, except for `ultralytics-tracker.yaml`, which returns none until a track is confirmed). Confidence defaults to `0.1` here, as in Ultralytics. Call {@link resetTracker}
    * before a new video.
    *
    * @param image The frame to run on, as in {@link predict}.

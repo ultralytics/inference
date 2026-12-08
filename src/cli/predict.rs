@@ -218,6 +218,11 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
 
     // Source is already initialized above
     let is_video = source.is_video();
+    #[cfg(feature = "track")]
+    if let Some(t) = &mut tracker {
+        t.tracker.set_still(!is_video);
+        model.track_conf_for(&t.tracker);
+    }
     #[cfg(not(feature = "video"))]
     if is_video {
         warn!(

@@ -275,12 +275,7 @@ impl UltralyticsTracker {
     }
 
     /// Overlap, geometric score and class-aware gate of every track and detection.
-    fn geometry(
-        &self,
-        dets: &[Det],
-        ext: &[V2],
-        shape: (usize, usize),
-    ) -> (Array2<f64>, Array2<f64>, Array2<bool>) {
+    fn geometry(&self, dets: &[Det], ext: &[V2]) -> (Array2<f64>, Array2<f64>, Array2<bool>) {
         let dim = (self.tracks.len(), dets.len());
         let preds: Vec<[f64; 4]> = self.tracks.iter().map(|t| corners(&t.state)).collect();
         let mut overlap = Array2::from_shape_fn(dim, |(i, j)| iou(&preds[i], &dets[j].b));
@@ -380,7 +375,6 @@ impl UltralyticsTracker {
             *s = s.max(0.62 * spatial[[i, j]])
                 * (-0.2 * (d.conf - t.confidence).abs() / (1.0 + self.time - t.last)).exp();
         }
-        let _ = shape;
         (overlap, score, gate)
     }
 
@@ -392,7 +386,7 @@ impl UltralyticsTracker {
         shape: (usize, usize),
         low_thresh: f64,
     ) -> Vec<i64> {
-        let (overlap, mut score, gate) = self.geometry(dets, ext, shape);
+        let (overlap, mut score, gate) = self.geometry(dets, ext);
         let (h, w) = (shape.0 as f64, shape.1 as f64);
         for (i, t) in self.tracks.iter().enumerate() {
             let age = self.time - t.last;
@@ -603,16 +597,16 @@ impl UltralyticsTracker {
             let mut residual = [0.0; 4];
             let mut diagonal = [0.0; 4];
             let mut det = [0.0; 4];
-            for k in 0..2 {
-                let edge_var = el[k] + eh[k];
-                let cv = total[k] + 0.25 * edge_var;
-                let sv = total[2 + k] + edge_var / (span[k] * span[k]);
-                let cov = 0.5 * (eh[k] - el[k]) / span[k];
-                let dt = cv * sv - cov * cov;
-                residual[k] = (sv * delta[k] - cov * delta[2 + k]) / dt;
-                residual[2 + k] = (cv * delta[2 + k] - cov * delta[k]) / dt;
-                (diagonal[k], diagonal[2 + k]) = (sv, cv);
-                (det[k], det[2 + k]) = (dt, dt);
+            for a in 0..2 {
+                let edge_var = el[a] + eh[a];
+                let cv = total[a] + 0.25 * edge_var;
+                let sv = total[2 + a] + edge_var / (span[a] * span[a]);
+                let cov = 0.5 * (eh[a] - el[a]) / span[a];
+                let denom = cv * sv - cov * cov;
+                residual[a] = (sv * delta[a] - cov * delta[2 + a]) / denom;
+                residual[2 + a] = (cv * delta[2 + a] - cov * delta[a]) / denom;
+                (diagonal[a], diagonal[2 + a]) = (sv, cv);
+                (det[a], det[2 + a]) = (denom, denom);
             }
             for i in 0..4 {
                 delta[i] = residual[i] * total[i];
@@ -670,7 +664,10 @@ impl UltralyticsTracker {
         let idx: Vec<usize> = (0..conf.len())
             .filter(|&i| {
                 let b = boxes[i];
-                f64::from(conf[i]) >= floor && b[2] > b[0] && b[3] > b[1]
+                f64::from(conf[i]) >= floor
+                    && b.iter().all(|v| v.is_finite())
+                    && b[2] > b[0]
+                    && b[3] > b[1]
             })
             .collect();
         let confs: Vec<f64> = idx.iter().map(|&i| f64::from(conf[i])).collect();
@@ -757,17 +754,21 @@ impl UltralyticsTracker {
             }
         }
         // A new track starts where no stronger or matched detection of its class overlaps it.
-        for j in 0..dets.len() {
+        let births: Vec<usize> = (0..dets.len())
+            .filter(|&j| {
+                let d = &dets[j];
+                matched[j] == -1
+                    && d.conf >= low_thresh
+                    && calibrated(d.conf) >= new_thresh
+                    && !dets.iter().enumerate().any(|(o, r)| {
+                        r.label == d.label
+                            && (matched[o] >= 0 || r.conf > d.conf)
+                            && iou(&d.b, &r.b) > 0.5
+                    })
+            })
+            .collect();
+        for j in births {
             let d = &dets[j];
-            if matched[j] != -1 || d.conf < low_thresh || calibrated(d.conf) < new_thresh {
-                continue;
-            }
-            let blocked = dets.iter().enumerate().any(|(o, r)| {
-                r.label == d.label && (matched[o] >= 0 || r.conf > d.conf) && iou(&d.b, &r.b) > 0.5
-            });
-            if blocked {
-                continue;
-            }
             let s = d.state;
             self.tracks.push(Ut {
                 id: self.next_id,
@@ -856,6 +857,17 @@ mod tests {
             1.0 / 30.0,
             (0.1, 0.55, 10.0),
         )
+    }
+
+    #[test]
+    fn test_ultralytics_tracker_starts_equal_confidence_overlaps_together_and_skips_bad_boxes() {
+        let mut t = UltralyticsTracker::new();
+        let same = [10.0, 10.0, 60.0, 90.0];
+        step(&mut t, &[same, same], &[0.9, 0.9]);
+        assert_eq!(t.tracks.len(), 2);
+        let mut t = UltralyticsTracker::new();
+        step(&mut t, &[[0.0, 0.0, f32::INFINITY, f32::INFINITY]], &[0.9]);
+        assert!(t.tracks.is_empty());
     }
 
     #[test]

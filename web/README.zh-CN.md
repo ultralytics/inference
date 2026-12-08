@@ -135,9 +135,9 @@ frame();
   `tracktrack.yaml` 或 `ultralytics-tracker.yaml`（默认），均使用 Ultralytics 的默认设置。切换到其他跟踪器会开始新的轨迹。
 - 其他选项与 `predict()` 相同，但 `conf` 与 Ultralytics 一样默认为 `0.1`，使低置信度的框也能维持已有轨迹。新轨迹需要框的
   置信度高于跟踪器的 `new_track_thresh`：`0.25`，`deepocsort.yaml` 为 `0.3`，`ultralytics-tracker.yaml` 为 `0.55`，`tracktrack.yaml` 为 `0.7`。
-- 只返回属于某条轨迹的框；与 Ultralytics 一样，没有可显示轨迹的帧会保留其框但不带 `id`（`ultralytics-tracker.yaml` 在视频中则不保留）。`obb` 同样带有 `id`，分割掩码和姿态关键点跟随保留的框。
+- 只返回属于某条轨迹的框；与 Ultralytics 一样，没有可显示轨迹的帧会保留其框但不带 `id`（`ultralytics-tracker.yaml` 在轨迹确认前不返回框）。`obb` 同样带有 `id`，分割掩码和姿态关键点跟随保留的框。
 - `model.resetTracker()` 会清除所有轨迹。处理新视频前，以及在互不相关的图片之间请调用它：单张图片也可以跟踪，但单独使用时
-  只会把目标编号为 `1..N`。
+  只会把目标编号为 `1..N`（`ultralytics-tracker.yaml` 对单张图片不返回框，因为轨迹需要多帧才能确认）。
 - 语义分割、深度和分类模型没有可跟踪的目标，返回与 `predict()` 相同的结果。
 - `botsort.yaml`、`tracktrack.yaml` 和 `ultralytics-tracker.yaml`（默认）用稀疏光流估计相机运动，在 wasm 中每帧增加约 6 到 9 ms。
   其他跟踪器增加不到 0.1 ms，因此实时摄像头最轻量的选择是 `bytetrack.yaml`。

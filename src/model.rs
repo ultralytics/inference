@@ -1609,12 +1609,11 @@ impl YOLOModel {
             self.config.confidence_threshold = track_conf;
         }
         // Ultralytics Tracker also takes the faint detections it recovers tracks from, on detection.
-        if let Some((_, t)) = self
-            .tracker
-            .as_ref()
+        if let Some(conf) = (self.tracker.as_ref())
             .filter(|_| self.task() == Task::Detect)
+            .map(|(_, t)| t.detector_conf(self.config.confidence_threshold))
         {
-            self.config.confidence_threshold = t.detector_conf(self.config.confidence_threshold);
+            self.config.confidence_threshold = conf;
         }
         self.loose_iou = (self.tracker.as_ref()).and_then(|(_, t)| t.loose_iou(&self.metadata));
         let results = predict(self);
@@ -1625,6 +1624,16 @@ impl YOLOModel {
             t.update(result, loose.as_ref())?;
         }
         Ok(results)
+    }
+
+    /// Detect at the confidence `tracker` asks for ([`crate::tracker::Tracker::detector_conf`]), for
+    /// the CLI, which runs the tracker beside `predict`.
+    #[cfg(feature = "track")]
+    pub(crate) fn track_conf_for(&mut self, tracker: &crate::tracker::Tracker) {
+        if self.task() == Task::Detect {
+            self.config.confidence_threshold =
+                tracker.detector_conf(self.config.confidence_threshold);
+        }
     }
 
     /// Run inference on a `DynamicImage`.
