@@ -669,6 +669,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
+│   │   ├── ut1.rs          # Ultralytics Tracker 1 (motion only)
 │   │   ├── config.rs       # TrackerType, TrackerConfig and YAML configs
 │   │   ├── kalman_filter.rs # Kalman filter
 │   │   ├── matching.rs     # Cost matrices and LAPJV assignment
@@ -814,7 +815,7 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 
 Pass `{ device: "webgpu" | "cpu" }` to pick the accelerator (`"auto"` is the default), and read `model.device` to see
-what actually ran. `model.track()` runs all six trackers (`tracktrack.yaml` by default) on ONNX and LiteRT detection,
+what actually ran. `model.track()` runs all seven trackers (`tracktrack.yaml` by default) on ONNX and LiteRT detection,
 segmentation, pose and OBB models, and `model.resetTracker()` starts a new video; see [Tracking](web/README.md#tracking)
 for a webcam loop and every option.
 
