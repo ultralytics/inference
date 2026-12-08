@@ -398,6 +398,18 @@ impl Tracker {
         self.still = still;
     }
 
+    /// The confidence to detect with when asked for `conf`: `Ultralytics Tracker` lowers it to
+    /// the faint detections it recovers tracks from, as Ultralytics does.
+    #[must_use]
+    pub fn detector_conf(&self, conf: f32) -> f32 {
+        let low = self.config.track_low_thresh;
+        if self.config.tracker_type == TrackerType::UltralyticsTracker && conf <= low {
+            conf.min(ultralytics_tracker::RECOVERY_FLOOR)
+        } else {
+            conf
+        }
+    }
+
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
     /// `TrackTrack` recovers boxes from it on NMS detection and OBB models, like Ultralytics.
     #[must_use]

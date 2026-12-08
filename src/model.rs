@@ -1608,6 +1608,10 @@ impl YOLOModel {
         if let Some(track_conf) = self.track_conf {
             self.config.confidence_threshold = track_conf;
         }
+        // Ultralytics Tracker also takes the faint detections it recovers tracks from.
+        if let Some((_, t)) = &self.tracker {
+            self.config.confidence_threshold = t.detector_conf(self.config.confidence_threshold);
+        }
         self.loose_iou = (self.tracker.as_ref()).and_then(|(_, t)| t.loose_iou(&self.metadata));
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
