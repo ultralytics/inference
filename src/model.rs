@@ -1440,6 +1440,7 @@ impl YOLOModel {
             "channels",
             "args",
             "end2end",
+            "scale_fill",
             "kpt_shape",
         ];
 
