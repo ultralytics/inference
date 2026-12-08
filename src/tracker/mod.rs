@@ -2,7 +2,7 @@
 
 //! Multi-object tracking, ported from the Ultralytics trackers.
 //!
-//! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `Ut1` and `TrackTrack` (the default), with sparse
+//! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `Ultralytics Tracker` and `TrackTrack` (the default), with sparse
 //! optical flow camera motion compensation and `ReID` appearance features from an ONNX model.
 //!
 //! [`YOLOModel::track`] runs it like `model.track(persist=True)` in Ultralytics: it keeps the
@@ -49,7 +49,7 @@ mod oc_sort;
 #[cfg(not(target_arch = "wasm32"))]
 mod reid;
 mod track_tracker;
-mod ut1;
+mod ultralytics_tracker;
 
 use std::collections::VecDeque;
 use std::f32::consts::PI;
@@ -329,7 +329,7 @@ pub struct Tracker {
     last_id: u64,
     gmc: Option<gmc::Gmc>,
     reid: Option<Embed>,
-    ut1: ut1::Ut1,
+    ultralytics: ultralytics_tracker::UltralyticsTracker,
 }
 
 impl Tracker {
@@ -359,7 +359,7 @@ impl Tracker {
 
     fn with_reid(config: TrackerConfig, reid: Option<Embed>) -> Self {
         let kind = config.tracker_type;
-        let gmc = (kind.gmc_reid() || kind == TrackerType::Ut1)
+        let gmc = (kind.gmc_reid() || kind == TrackerType::UltralyticsTracker)
             && config.gmc_method == GmcMethod::SparseOptFlow;
         Self {
             config,
@@ -369,7 +369,7 @@ impl Tracker {
             last_id: 0,
             gmc: gmc.then(gmc::Gmc::default),
             reid,
-            ut1: ut1::Ut1::new(),
+            ultralytics: ultralytics_tracker::UltralyticsTracker::new(),
         }
     }
 
@@ -422,11 +422,12 @@ impl Tracker {
         let n = rows.len();
         self.frame_id += 1;
         // The camera motion only moves tracks, so it is measured only when there are some.
-        let follow = !self.tracked.is_empty() || !self.lost.is_empty() || !self.ut1.is_empty();
+        let follow =
+            !self.tracked.is_empty() || !self.lost.is_empty() || !self.ultralytics.is_empty();
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
-        if kind == TrackerType::Ut1 {
-            return Ok(Some(self.step_ut1(result, &rows, warp)));
+        if kind == TrackerType::UltralyticsTracker {
+            return Ok(Some(self.step_ultralytics(result, &rows, warp)));
         }
 
         // High and low score rows; `TrackTrack` keeps degenerate boxes, the others drop them
@@ -503,8 +504,13 @@ impl Tracker {
         Some(show(result, &shown))
     }
 
-    /// Track the rows of `result` with `Ut1`, which shows only the confirmed ones.
-    fn step_ut1(&mut self, result: &mut Results, rows: &[Row], warp: Option<Warp>) -> Vec<usize> {
+    /// Track the rows of `result` with `Ultralytics Tracker`, which shows only the confirmed ones.
+    fn step_ultralytics(
+        &mut self,
+        result: &mut Results,
+        rows: &[Row],
+        warp: Option<Warp>,
+    ) -> Vec<usize> {
         let boxes = xyxy_rows(result);
         let conf: Vec<f32> = rows.iter().map(|r| r.2).collect();
         let cls: Vec<f32> = rows.iter().map(|r| r.3).collect();
@@ -516,7 +522,7 @@ impl Tracker {
         );
         let warp = warp.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         // The frame rate is not known here, so frames are 1/30 s apart.
-        let hits = self.ut1.update(
+        let hits = self.ultralytics.update(
             (&boxes, &conf, &cls),
             (result.orig_shape.0 as usize, result.orig_shape.1 as usize),
             &warp,
@@ -600,8 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn test_ut1_tracker_shows_ids_once_confirmed() {
-        let mut tracker = Tracker::without_reid(TrackerType::Ut1.into());
+    fn test_ultralytics_tracker_shows_ids_once_confirmed() {
+        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         let mut shown = Vec::new();
         for step in 0..4u8 {
             let dx = f32::from(step) * 4.0;

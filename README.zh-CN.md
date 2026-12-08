@@ -53,7 +53,7 @@
 - 🏷️ **自动读取元数据**：自动读取 ONNX 模型中的类别名称、任务类型和输入尺寸。
 - ⬇️ **自动下载**：本地不存在时，自动下载支持的 YOLO26、YOLO11 和 YOLOv8 ONNX 模型（尺寸：n/s/m/l/x）。
 - 🖼️ **多输入源**：支持图片、目录、glob 模式、视频文件、摄像头和流。
-- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack、Ut1 和 TrackTrack（默认），支持相机运动补偿和 ReID，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
+- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack、Ultralytics Tracker 和 TrackTrack（默认），支持相机运动补偿和 ReID，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
 - 🪶 **轻量运行时**：不需要 PyTorch、TensorFlow 或 Python 运行时。
 
 ## ✨ 模型
@@ -302,7 +302,7 @@ ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
 ```
 
-`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ut1`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `tracktrack.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `tracktrack.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
 
 `--help` 和 `--version` 也可作为标准别名使用。
 
@@ -659,7 +659,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
-│   │   ├── ut1.rs          # Ultralytics Tracker 1 (motion only)
+│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker (motion only)
 │   │   ├── config.rs       # TrackerType、TrackerConfig 和 YAML 配置
 │   │   ├── kalman_filter.rs # 卡尔曼滤波器
 │   │   ├── matching.rs     # 代价矩阵和 LAPJV 分配

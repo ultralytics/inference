@@ -1,6 +1,6 @@
 // Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-//! `Ultralytics Tracker 1`: an online filter over a damped constant velocity box whose
+//! `Ultralytics Tracker`: an online filter over a damped constant velocity box whose
 //! observations are weighed by visibility, confidence and the scene. The Ultralytics tracker also
 //! matches the native detector features of four box points, which an ONNX model does not output,
 //! so this port matches by motion alone like Ultralytics does for backends without them.
@@ -202,14 +202,14 @@ struct Det {
 
 /// The tracker state of one video.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Ut1 {
+pub(super) struct UltralyticsTracker {
     tracks: Vec<Ut>,
     next_id: u64,
     time: f64,
     confidence_scale: f64,
 }
 
-impl Ut1 {
+impl UltralyticsTracker {
     pub(super) const fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
@@ -847,7 +847,7 @@ mod tests {
 
     const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 
-    fn step(t: &mut Ut1, boxes: &[[f32; 4]], conf: &[f32]) -> Vec<Hit> {
+    fn step(t: &mut UltralyticsTracker, boxes: &[[f32; 4]], conf: &[f32]) -> Vec<Hit> {
         let label = vec![0.0; boxes.len()];
         t.update(
             (boxes, conf, &label),
@@ -859,8 +859,8 @@ mod tests {
     }
 
     #[test]
-    fn test_ut1_keeps_ids_and_waits_for_confirmation() {
-        let mut t = Ut1::new();
+    fn test_ultralytics_tracker_keeps_ids_and_waits_for_confirmation() {
+        let mut t = UltralyticsTracker::new();
         let mut ids = Vec::new();
         for s in 0..6_u8 {
             let dx = f32::from(s) * 4.0;
@@ -880,8 +880,8 @@ mod tests {
     }
 
     #[test]
-    fn test_ut1_drops_tracks_after_max_age() {
-        let mut t = Ut1::new();
+    fn test_ultralytics_tracker_drops_tracks_after_max_age() {
+        let mut t = UltralyticsTracker::new();
         for _ in 0..4 {
             step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]);
         }

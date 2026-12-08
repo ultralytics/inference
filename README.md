@@ -669,7 +669,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
-│   │   ├── ut1.rs          # Ultralytics Tracker 1 (motion only)
+│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker (motion only)
 │   │   ├── config.rs       # TrackerType, TrackerConfig and YAML configs
 │   │   ├── kalman_filter.rs # Kalman filter
 │   │   ├── matching.rs     # Cost matrices and LAPJV assignment

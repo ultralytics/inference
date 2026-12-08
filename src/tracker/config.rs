@@ -26,9 +26,9 @@ pub enum TrackerType {
     /// track-aware initialization.
     #[default]
     TrackTrack,
-    /// `Ultralytics Tracker 1`: a damped motion filter that weighs each detection by its
+    /// `Ultralytics Tracker`: a damped motion filter that weighs each detection by its
     /// visibility and score. It matches by motion alone, as an ONNX model has no native features.
-    Ut1,
+    UltralyticsTracker,
 }
 
 impl FromStr for TrackerType {
@@ -44,9 +44,9 @@ impl FromStr for TrackerType {
             "deepocsort" => Ok(Self::DeepOcSort),
             "fasttrack" => Ok(Self::FastTrack),
             "tracktrack" => Ok(Self::TrackTrack),
-            "ut1" => Ok(Self::Ut1),
+            "ultralytics-tracker" => Ok(Self::UltralyticsTracker),
             _ => Err(format!(
-                "Unknown tracker '{s}', expected ut1, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
+                "Unknown tracker '{s}', expected ultralytics-tracker, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
             )),
         }
     }
@@ -110,7 +110,7 @@ pub struct TrackerConfig {
     pub new_track_thresh: f32,
     /// Frames a lost track is kept for.
     pub track_buffer: u32,
-    /// `Ut1`: seconds an unobserved track is kept for.
+    /// `Ultralytics Tracker`: seconds an unobserved track is kept for.
     pub max_age: f32,
     /// Highest matching cost of the first association.
     pub match_thresh: f32,
@@ -229,7 +229,7 @@ impl From<TrackerType> for TrackerConfig {
                 appearance_thresh: 0.9,
                 ..base
             },
-            TrackerType::Ut1 => Self {
+            TrackerType::UltralyticsTracker => Self {
                 new_track_thresh: 0.55,
                 ..base
             },

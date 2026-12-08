@@ -240,7 +240,7 @@ export interface PredictOptions {
 export interface TrackOptions extends PredictOptions {
   /**
    * Tracker: `"botsort.yaml"`, `"bytetrack.yaml"`, `"ocsort.yaml"`, `"deepocsort.yaml"`, `"fasttrack.yaml"`,
-   * `"ut1.yaml"` or `"tracktrack.yaml"` (default, like Ultralytics). Changing it starts new tracks.
+   * `"ultralytics-tracker.yaml"` or `"tracktrack.yaml"` (default, like Ultralytics). Changing it starts new tracks.
    */
   tracker?: string;
 }
