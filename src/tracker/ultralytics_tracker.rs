@@ -572,8 +572,8 @@ impl UltralyticsTracker {
         let t = &mut self.tracks[k];
         let r = f64::from(u8::from(reliable));
         let mut noise: V4 = [0, 1, 2, 3]
-            .map(|i| 1.6 * if i < 2 { d.size[i] * 0.06 } else { 0.10 })
-            .map(|v| v * v);
+            .map(|i| if i < 2 { d.size[i] * 0.06 } else { 0.10 })
+            .map(|v| 1.6 * v * v);
         if !reliable {
             noise = noise.map(|v| v * 4.0);
         }
