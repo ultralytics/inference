@@ -116,10 +116,12 @@ fn ort_environment() -> Result<ort::environment::Environment> {
     Ok(env.clone().expect("environment was just built"))
 }
 
-/// Fixed device I/O a `TensorRT` or CUDA graph replays; `binding` drops before its allocator.
+/// Fixed device I/O a `TensorRT` or CUDA graph replays; `binding` and `input` drop before `_allocator`.
 #[cfg(feature = "cuda-preprocess")]
 struct GraphIo {
     binding: ort::session::IoBinding,
+    /// Fixed device input bound into `binding`.
+    input: ort::value::Tensor<f32>,
     /// Device address, host copy and shape of each output, in `output_names` order.
     outputs: Vec<(u64, Vec<f32>, Vec<usize>)>,
     /// Thread that captured the graph; ONNX Runtime keeps one per thread.
@@ -1848,23 +1850,28 @@ impl YOLOModel {
         let shape = |dtype: &ort::value::ValueType| {
             dtype.tensor_shape().map(|s| s.to_vec()).unwrap_or_default()
         };
-        // Outputs are rebound to device tensors, since a replay skips the copy to host.
-        let input_shape = shape(self.backend.ort().inputs()[0].dtype());
-        self.prepare_cuda_input(&input_shape)?;
+        // Bind fixed device tensors for both input and outputs so a graph replay keeps stable
+        // addresses independent of `self.cuda_input` and skips host output copies.
+        let mut binding = self
+            .backend
+            .ort()
+            .create_binding()
+            .map_err(|e| err("create_binding", e))?;
+        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory(false)?)
+            .map_err(|e| err("allocator", e))?;
+        let input_shape = shape_to_usize(&shape(self.backend.ort().inputs()[0].dtype()));
+        let mut input = Tensor::<f32>::new(&allocator, input_shape.clone())
+            .map_err(|e| err("graph input", e))?;
         // Graph warmup bypasses preprocessing, so initialize its dummy input here.
-        let input = self.cuda_input.as_mut().expect("graph input was allocated");
         unsafe {
             self.cuda_preprocessor
                 .as_ref()
                 .expect("graph has a CUDA preprocessor")
-                .zero_input(
-                    input.data_ptr_mut() as u64,
-                    shape_to_usize(&input_shape).iter().product(),
-                )?;
+                .zero_input(input.data_ptr_mut() as u64, input_shape.iter().product())?;
         }
-        let mut binding = self.device_binding()?;
-        let allocator = Allocator::new(self.backend.ort(), self.cuda_memory(false)?)
-            .map_err(|e| err("allocator", e))?;
+        binding
+            .bind_input(&self.input_name, &input)
+            .map_err(|e| err("bind_input", e))?;
         let mut outputs = Vec::with_capacity(self.output_names.len());
         for (name, output) in self.output_names.iter().zip(self.backend.ort().outputs()) {
             let dims = shape_to_usize(&shape(output.dtype()));
@@ -1878,6 +1885,7 @@ impl YOLOModel {
         }
         Ok(GraphIo {
             binding,
+            input,
             outputs,
             thread: std::thread::current().id(),
             _allocator: allocator,
@@ -1957,14 +1965,15 @@ impl YOLOModel {
         let start_preprocess = Instant::now();
 
         let target = self.batch_target(images);
-        if self.graph_io.is_none() {
+        let input_ptr = if let Some(graph) = graph_mut(&mut self.graph_io) {
+            graph.input.data_ptr_mut() as u64
+        } else {
             self.prepare_cuda_input(&[images.len() as i64, 3, target.0 as i64, target.1 as i64])?;
-        }
-        let input_ptr = self
-            .cuda_input
-            .as_mut()
-            .expect("predict_cuda_pre invariant: cuda_input.is_some()")
-            .data_ptr_mut() as u64;
+            self.cuda_input
+                .as_mut()
+                .expect("predict_cuda_pre invariant: cuda_input.is_some()")
+                .data_ptr_mut() as u64
+        };
 
         let pre = self
             .cuda_preprocessor
