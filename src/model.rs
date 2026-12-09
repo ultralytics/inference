@@ -338,36 +338,36 @@ impl YOLOModel {
         // The decoder head picks the TensorRT handling below. The metadata sits at the end of an
         // ONNX file, so only its last MiB is searched.
         #[cfg(feature = "tensorrt")]
-        let tail = if matches!(config.device, None | Some(crate::Device::TensorRt(_))) {
-            std::fs::File::open(path)
-                .and_then(|mut file| {
-                    use std::io::{Read, Seek, SeekFrom};
-                    let len = file.seek(SeekFrom::End(0))?;
-                    file.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
-                    let mut tail = Vec::new();
-                    file.read_to_end(&mut tail)?;
-                    Ok(tail)
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        let (deformable, rtdetr) = {
+            let tail = if matches!(config.device, None | Some(crate::Device::TensorRt(_))) {
+                std::fs::File::open(path)
+                    .and_then(|mut file| {
+                        use std::io::{Read, Seek, SeekFrom};
+                        let len = file.seek(SeekFrom::End(0))?;
+                        file.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
+                        let mut tail = Vec::new();
+                        file.read_to_end(&mut tail)?;
+                        Ok(tail)
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
+            // TensorRT 10.13+ miscompiles the fused deformable attention of this decoder head at
+            // every precision and optimization level, so its models skip TensorRT.
+            let deformable = has_head(b"DEIMDecoder");
+            // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3.
+            let rtdetr = config.quantize == Some(Quantization::Fp16) && has_head(b"RTDETRDecoder");
+            (deformable, rtdetr)
         };
         #[cfg(feature = "tensorrt")]
-        let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
-        // TensorRT 10.13+ miscompiles the fused deformable attention of this decoder head at every
-        // precision and optimization level, so its models run on CUDA instead.
-        #[cfg(feature = "tensorrt")]
-        let deformable = has_head(b"DEIMDecoder");
-        #[cfg(feature = "tensorrt")]
         if deformable {
-            warn!("TensorRT miscompiles this model's decoder head; running on CUDA instead");
+            warn!("TensorRT miscompiles this model's decoder head; skipping TensorRT");
             if let Some(crate::Device::TensorRt(i)) = config.device {
                 config.device = Some(crate::Device::Cuda(i));
             }
         }
-        // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3.
-        #[cfg(feature = "tensorrt")]
-        let rtdetr = config.quantize == Some(Quantization::Fp16) && has_head(b"RTDETRDecoder");
 
         // Tried on TensorRT with the GPU preprocess; `graph_capturable` confirms it below. A
         // model found unfit is marked in its engine cache, so later loads skip the attempt.
