@@ -379,10 +379,16 @@ impl YOLOModel {
             && !deformable
             && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
             && !graph_marker.exists();
+        // ONNX Runtime refuses a CUDA EP graph when TensorRT, registered ahead of it on the
+        // default device, takes the nodes, so the CUDA EP captures only when it runs the model.
         #[cfg(feature = "cuda-preprocess")]
         let cuda_ep_graph = graph
             && cuda_pre_stream.is_some()
-            && matches!(config.device, None | Some(crate::Device::Cuda(_)));
+            && match config.device {
+                Some(crate::Device::Cuda(_)) => true,
+                None => deformable,
+                _ => false,
+            };
         #[cfg(all(feature = "tensorrt", not(feature = "cuda-preprocess")))]
         let trt_graph = false;
         #[cfg(all(feature = "cuda", not(feature = "cuda-preprocess")))]
