@@ -2220,8 +2220,15 @@ impl YOLOModel {
                 .iter()
                 .map(crate::openvino::view)
                 .collect::<Result<Vec<_>>>()?;
+            // IR outputs are unnamed: past the head outputs, the last one is `features`.
+            let heads = if self.metadata.task == Task::Segment {
+                2
+            } else {
+                1
+            };
+            let (bufs, features) = bufs.split_at(heads.min(bufs.len()));
             return Ok(Self::postprocess_batch_results(
-                &bufs,
+                bufs,
                 &self.metadata,
                 &self.config,
                 &preprocessed_results,
@@ -2230,7 +2237,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
-                None,
+                features.last().filter(|_| self.track_features),
             ));
         }
 
