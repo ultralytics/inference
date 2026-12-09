@@ -1037,16 +1037,8 @@ impl YOLOModel {
         model_path: &Path,
         device_type: &str,
     ) -> ort::ep::ExecutionProviderDispatch {
-        let stem = model_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("model");
-        let parent = model_path.parent().unwrap_or_else(|| Path::new("."));
-        let cache_dir = parent
-            .join(".ov_cache")
-            .join(format!("{stem}_{}", device_type.to_ascii_lowercase()));
         let mut ep = ort::ep::OpenVINO::default().with_device_type(device_type);
-        if !device_type.starts_with("GPU") && crate::io::is_writable_dir(&cache_dir) {
+        if let Some(cache_dir) = crate::io::ov_cache_dir(model_path, device_type) {
             ep = ep.with_cache_dir(cache_dir.to_string_lossy());
         }
         ep.build()
@@ -2139,21 +2131,55 @@ impl YOLOModel {
         let start_preprocess = Instant::now();
         let target = self.batch_target(images);
 
-        // Each image letterboxes independently, so the batch fans out across cores
-        // instead of paying the per-image resize serially.
+        // Each image letterboxes independently, so a multi-image batch fans out across cores.
+        // Non-RGB8 images convert once and reuse the RGB buffer for `Results.orig_img` instead
+        // of converting a second time in `image_to_array`.
         let (task, scale_fill) = (self.metadata.task, self.metadata.scale_fill());
         let quantize = self.fp16_input.then_some(Quantization::Fp16);
-        let preprocessed_results: Vec<_> = images
-            .par_iter()
-            .map(|image| preprocess_for_task(image, target, task, scale_fill, quantize))
-            .collect();
+        let prep_one = |image: &DynamicImage| {
+            if image.as_rgb8().is_some() {
+                (
+                    preprocess_for_task(image, target, task, scale_fill, quantize),
+                    None,
+                )
+            } else {
+                let rgb = DynamicImage::ImageRgb8(image.to_rgb8());
+                let pre = preprocess_for_task(&rgb, target, task, scale_fill, quantize);
+                (pre, Some(rgb.into_rgb8()))
+            }
+        };
+        let (preprocessed_results, owned_rgbs): (Vec<_>, Vec<_>) = if images.len() == 1 {
+            let (pre, rgb) = prep_one(images[0]);
+            (vec![pre], vec![rgb])
+        } else {
+            images.par_iter().map(|i| prep_one(i)).unzip()
+        };
         #[allow(clippy::cast_precision_loss)]
         let preprocess_time =
             start_preprocess.elapsed().as_secs_f64() * 1000.0 / images.len() as f64;
 
-        // `image_to_array` copies the full frame, so run the batch across cores like the
-        // preprocess fan-out above.
-        let image_arrays: Vec<Array3<u8>> = images.par_iter().map(|i| image_to_array(i)).collect();
+        let to_array = |(image, rgb): (&&DynamicImage, Option<image::RgbImage>)| {
+            rgb.map_or_else(
+                || image_to_array(image),
+                |rgb| {
+                    let (w, h) = rgb.dimensions();
+                    Array3::from_shape_vec((h as usize, w as usize, 3), rgb.into_raw())
+                        .expect("rgb buffer matches dimensions")
+                },
+            )
+        };
+        let image_arrays: Vec<Array3<u8>> = if images.len() == 1 {
+            vec![to_array((
+                &images[0],
+                owned_rgbs.into_iter().next().flatten(),
+            ))]
+        } else {
+            images
+                .par_iter()
+                .zip(rayon::iter::IntoParallelIterator::into_par_iter(owned_rgbs))
+                .map(to_array)
+                .collect()
+        };
         // Every image of a batch ran at the tensor shape the model was fed.
         let tensor_shape = preprocessed_results[0].tensor.shape();
         let inference_shape = (tensor_shape[2] as u32, tensor_shape[3] as u32);
