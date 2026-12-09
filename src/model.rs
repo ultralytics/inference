@@ -116,7 +116,7 @@ fn ort_environment() -> Result<ort::environment::Environment> {
     Ok(env.clone().expect("environment was just built"))
 }
 
-/// Fixed device I/O the `TensorRT` CUDA graph replays; `binding` drops before its allocator.
+/// Fixed device I/O a `TensorRT` or CUDA graph replays; `binding` drops before its allocator.
 #[cfg(feature = "cuda-preprocess")]
 struct GraphIo {
     binding: ort::session::IoBinding,
@@ -349,17 +349,24 @@ impl YOLOModel {
                     .is_ok_and(|_| tail.windows(13).any(|w| w == b"RTDETRDecoder"))
             });
 
-        // Tried on TensorRT with the GPU preprocess; `graph_capturable` confirms it below. A
-        // model found unfit is marked in its engine cache, so later loads skip the attempt.
+        // Tried on TensorRT and CUDA with the GPU preprocess; `graph_capturable` confirms it
+        // below. A TensorRT model found unfit is marked in its engine cache, so later loads skip
+        // the attempt.
         #[cfg(feature = "cuda-preprocess")]
         let graph_marker = Self::trt_cache_dir(path, config.quantize, rtdetr).join("no_cuda_graph");
         #[cfg(feature = "cuda-preprocess")]
-        let cuda_graph = graph
+        let trt_graph = graph
             && cuda_pre_stream.is_some()
             && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
             && !graph_marker.exists();
+        #[cfg(feature = "cuda-preprocess")]
+        let cuda_ep_graph = graph
+            && cuda_pre_stream.is_some()
+            && matches!(config.device, None | Some(crate::Device::Cuda(_)));
         #[cfg(all(feature = "tensorrt", not(feature = "cuda-preprocess")))]
-        let cuda_graph = false;
+        let trt_graph = false;
+        #[cfg(all(feature = "cuda", not(feature = "cuda-preprocess")))]
+        let cuda_ep_graph = false;
 
         let num_threads = intra_threads(&config);
 
@@ -386,7 +393,12 @@ impl YOLOModel {
                 crate::Device::Cpu => {}
                 #[cfg(feature = "cuda")]
                 crate::Device::Cuda(i) => eps.push((
-                    Self::build_cuda_ep(*i as i32, cuda_pre_stream_ptr, config.cuda_memory_limit),
+                    Self::build_cuda_ep(
+                        *i as i32,
+                        cuda_ep_graph,
+                        cuda_pre_stream_ptr,
+                        config.cuda_memory_limit,
+                    ),
                     "CUDAExecutionProvider",
                 )),
                 #[cfg(feature = "coreml")]
@@ -405,7 +417,7 @@ impl YOLOModel {
                         *i as i32,
                         config.quantize,
                         rtdetr,
-                        cuda_graph,
+                        trt_graph,
                         cuda_pre_stream_ptr,
                     ),
                     "TensorRTExecutionProvider",
@@ -456,7 +468,7 @@ impl YOLOModel {
                     0,
                     config.quantize,
                     rtdetr,
-                    cuda_graph,
+                    trt_graph,
                     cuda_pre_stream_ptr,
                 ),
                 "TensorRTExecutionProvider",
@@ -464,7 +476,12 @@ impl YOLOModel {
 
             #[cfg(feature = "cuda")]
             eps.push((
-                Self::build_cuda_ep(0, cuda_pre_stream_ptr, config.cuda_memory_limit),
+                Self::build_cuda_ep(
+                    0,
+                    cuda_ep_graph,
+                    cuda_pre_stream_ptr,
+                    config.cuda_memory_limit,
+                ),
                 "CUDAExecutionProvider",
             ));
 
@@ -596,13 +613,22 @@ impl YOLOModel {
                 InferenceError::ModelLoadError(format!("Failed to enable memory pattern: {e}"))
             })?;
 
+        #[cfg(feature = "cuda-preprocess")]
+        let cuda_graph = match provider_name {
+            "TensorRTExecutionProvider" => trt_graph,
+            "CUDAExecutionProvider" => cuda_ep_graph,
+            _ => false,
+        };
+
         let session = match session_builder.commit_from_file(path) {
             Ok(session) => session,
-            // ONNX Runtime refuses a CUDA graph unless TensorRT runs the whole model.
+            // ONNX Runtime refuses a CUDA graph unless the provider runs the whole model.
             #[cfg(feature = "cuda-preprocess")]
             Err(e) if cuda_graph => {
                 crate::info!("Loading without a CUDA graph: {e}");
-                if e.to_string().contains("graph nodes have not been assigned") {
+                if provider_name == "TensorRTExecutionProvider"
+                    && e.to_string().contains("graph nodes have not been assigned")
+                {
                     let _ = std::fs::write(&graph_marker, "");
                 }
                 drop(gpu);
@@ -621,7 +647,9 @@ impl YOLOModel {
         // A captured CUDA graph replays every run, so any other model reloads without one.
         #[cfg(feature = "cuda-preprocess")]
         if cuda_graph && !Self::graph_capturable(&session, metadata.task) {
-            let _ = std::fs::write(&graph_marker, "");
+            if provider_name == "TensorRTExecutionProvider" {
+                let _ = std::fs::write(&graph_marker, "");
+            }
             drop((session, gpu));
             return Self::load_session(path, retry_config, false);
         }
@@ -869,12 +897,14 @@ impl YOLOModel {
     #[allow(unsafe_code)]
     fn build_cuda_ep(
         device_id: i32,
+        cuda_graph: bool,
         compute_stream: Option<*mut ()>,
         mem_limit: Option<usize>,
     ) -> ort::ep::ExecutionProviderDispatch {
         let mut ep = ort::ep::CUDA::default()
             .with_device_id(device_id)
-            .with_tf32(true);
+            .with_tf32(true)
+            .with_cuda_graph(cuda_graph);
 
         if let Some(size) = mem_limit.filter(|&size| size > 0) {
             ep = ep.with_memory_limit(size);
@@ -1123,37 +1153,51 @@ impl YOLOModel {
         loose_iou: Option<f32>,
     ) -> Vec<Vec<Results>> {
         let start_postprocess = Instant::now();
-        // Each image decodes independently, so a batch fans out across cores.
-        let batch_results = image_arrays
-            .into_par_iter()
-            .zip(preprocessed)
-            .enumerate()
-            .map(|(i, (orig_img, pre))| {
-                let post = |config: &InferenceConfig, orig_img| {
-                    let mut results = postprocess_with_head(
-                        Self::slice_batch_output(outputs, i),
-                        metadata.task,
-                        pre,
-                        config,
-                        Arc::clone(&metadata.names),
-                        orig_img,
-                        paths.get(i).cloned().unwrap_or_default(),
-                        speed.clone(),
-                        inference_shape,
-                        metadata.end2end,
-                        metadata.kpt_shape,
-                        metadata.is_rtdetr(),
-                    );
-                    results.colors = Arc::clone(&metadata.colors);
-                    results
-                };
-                let loose = loose_iou
-                    .map(|iou| post(&config.clone().with_iou(iou), Array3::zeros((0, 0, 3))));
-                std::iter::once(post(config, orig_img))
-                    .chain(loose)
-                    .collect()
-            })
-            .collect();
+        let decode_one = |(i, (orig_img, pre)): (
+            usize,
+            (Array3<u8>, &crate::preprocessing::PreprocessResult),
+        )| {
+            let post = |config: &InferenceConfig, orig_img| {
+                let mut results = postprocess_with_head(
+                    Self::slice_batch_output(outputs, i),
+                    metadata.task,
+                    pre,
+                    config,
+                    Arc::clone(&metadata.names),
+                    orig_img,
+                    paths.get(i).cloned().unwrap_or_default(),
+                    speed.clone(),
+                    inference_shape,
+                    metadata.end2end,
+                    metadata.kpt_shape,
+                    metadata.is_rtdetr(),
+                );
+                results.colors = Arc::clone(&metadata.colors);
+                results
+            };
+            let loose =
+                loose_iou.map(|iou| post(&config.clone().with_iou(iou), Array3::zeros((0, 0, 3))));
+            std::iter::once(post(config, orig_img))
+                .chain(loose)
+                .collect()
+        };
+        // Each image decodes independently, so a multi-image batch fans out across cores while
+        // a single image runs inline without waking the thread pool.
+        let batch_results = if image_arrays.len() == 1 {
+            image_arrays
+                .into_iter()
+                .zip(preprocessed)
+                .enumerate()
+                .map(decode_one)
+                .collect()
+        } else {
+            image_arrays
+                .into_par_iter()
+                .zip(preprocessed)
+                .enumerate()
+                .map(decode_one)
+                .collect()
+        };
         Self::apply_postprocess_time(batch_results, start_postprocess)
     }
 
@@ -1499,7 +1543,12 @@ impl YOLOModel {
                     Some(crate::Device::Cuda(i) | crate::Device::TensorRt(i)) => i as i32,
                     _ => 0,
                 };
-                Some(Self::build_cuda_ep(id, None, self.config.cuda_memory_limit))
+                Some(Self::build_cuda_ep(
+                    id,
+                    false,
+                    None,
+                    self.config.cuda_memory_limit,
+                ))
             }
             #[cfg(feature = "openvino")]
             "OpenVINOExecutionProvider" | "OpenVINO" => {
@@ -1751,7 +1800,8 @@ impl YOLOModel {
         )
     }
 
-    /// Whether the model can replay one CUDA graph: a GPU-path task with static f32 batch-1 I/O.
+    /// Whether the model can replay one CUDA graph: a GPU-path task with static f32 I/O
+    /// (batch 1 for semantic models, which only take the GPU path one image at a time).
     #[cfg(feature = "cuda-preprocess")]
     fn graph_capturable(session: &Session, task: Task) -> bool {
         use ort::value::{TensorElementType, ValueType};
@@ -1762,7 +1812,9 @@ impl YOLOModel {
         };
         Self::cuda_pre_task(task)
             && session.inputs().iter().all(|i| {
-                static_f32(i.dtype()) && i.dtype().tensor_shape().is_some_and(|s| s[0] == 1)
+                static_f32(i.dtype())
+                    && (task != Task::Semantic
+                        || i.dtype().tensor_shape().is_some_and(|s| s[0] == 1))
             })
             && session.outputs().iter().all(|o| static_f32(o.dtype()))
     }
@@ -1832,6 +1884,52 @@ impl YOLOModel {
         })
     }
 
+    /// Run a CUDA/TensorRT graph or `IoBinding` forward pass on the calling thread, reading
+    /// back graph outputs and synchronizing the stream on error so direct-host kernels cannot
+    /// outlive borrowed frame buffers.
+    #[cfg(feature = "cuda-preprocess")]
+    fn run_cuda_binding<'a>(
+        backend: &'a mut Backend,
+        graph_io: &mut Option<std::sync::Mutex<GraphIo>>,
+        binding: Option<&'a ort::session::IoBinding>,
+        pre: &crate::cuda_inference::CudaPreprocessor,
+        n_images_f: f64,
+    ) -> Result<(Option<ort::session::SessionOutputs<'a>>, f64)> {
+        let start_inference = Instant::now();
+        let res = if let Some(graph) = graph_mut(graph_io) {
+            backend
+                .ort_mut()
+                .run_binding(&graph.binding)
+                .map_err(|e| InferenceError::InferenceError(format!("run_binding: {e}")))
+                .and_then(|_| {
+                    pre.read_back(
+                        graph
+                            .outputs
+                            .iter_mut()
+                            .map(|(ptr, host, _)| (*ptr, host.as_mut_slice())),
+                    )?;
+                    Ok(None)
+                })
+        } else {
+            let binding = binding.expect("non-graph run created an IoBinding above");
+            backend
+                .ort_mut()
+                .run_binding(binding)
+                .map_err(|e| InferenceError::InferenceError(format!("run_binding: {e}")))
+                .and_then(|outputs| {
+                    binding.synchronize_outputs().map_err(|e| {
+                        InferenceError::InferenceError(format!("sync_outputs: {e}"))
+                    })?;
+                    Ok(Some(outputs))
+                })
+        };
+        if res.is_err() {
+            let _ = pre.synchronize();
+        }
+        let inference_time = start_inference.elapsed().as_secs_f64() * 1000.0 / n_images_f;
+        res.map(|outputs| (outputs, inference_time))
+    }
+
     /// CUDA-preprocess fast path of [`Self::predict_internal`]. The fused letterbox+normalize
     /// kernel writes every image straight into its slot of the device-side `[N, 3, H, W]`
     /// input, so a batch costs no host tensor allocation and no concatenation. The run binds
@@ -1872,99 +1970,140 @@ impl YOLOModel {
             .cuda_preprocessor
             .as_mut()
             .expect("predict_cuda_pre invariant: cuda_preprocessor.is_some()");
-        // With a pinned staging buffer an RGB8 image uploads straight from its own pixels, so
-        // the owned copies the results keep are made while the uploads are in flight.
-        // Otherwise every copy comes first and is uploaded while still warm in cache. RGB
-        // extraction is host-side, so fan it out; the uploads must stay ordered on the stream.
-        let stages_upload = pre.stages_upload();
-        let converted: Vec<_> = images
-            .par_iter()
-            .map(|image| (!stages_upload || image.as_rgb8().is_none()).then(|| image.to_rgb8()))
-            .collect();
-        let geoms = images
-            .iter()
-            .zip(&converted)
-            .enumerate()
-            .map(|(slot, (image, converted))| {
-                let rgb = converted
-                    .as_ref()
-                    .or_else(|| image.as_rgb8())
-                    .expect("an image is either RGB8 or converted to it");
-                let (w, h) = rgb.dimensions();
-                // `cuda_input` owns this batch tensor until inference completes.
-                unsafe { pre.preprocess(rgb.as_raw(), (h, w), target, input_ptr, slot) }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let frames: Vec<(Vec<u8>, u32, u32)> = images
-            .par_iter()
-            .zip(rayon::iter::IntoParallelIterator::into_par_iter(converted))
-            .map(|(image, converted)| {
-                let (w, h) = image.dimensions();
-                let rgb = converted.unwrap_or_else(|| image.to_rgb8());
-                (rgb.into_raw(), h, w)
-            })
-            .collect();
+        // RGB8 and RGBA8 frames feed the GPU kernel directly (3 or 4 channels) without a host
+        // copy before launch; only unusual pixel formats convert up front.
+        let convert_unusual = |image: &DynamicImage| {
+            (image.as_rgb8().is_none() && image.as_rgba8().is_none()).then(|| image.to_rgb8())
+        };
+        let converted: Vec<Option<image::RgbImage>> = if images.len() == 1 {
+            vec![convert_unusual(images[0])]
+        } else {
+            images.par_iter().map(|i| convert_unusual(i)).collect()
+        };
+        let geoms = {
+            let views: Vec<(&[u8], (u32, u32), u32)> = images
+                .iter()
+                .zip(&converted)
+                .map(|(image, conv)| {
+                    conv.as_ref().or_else(|| image.as_rgb8()).map_or_else(
+                        || {
+                            let rgba = image
+                                .as_rgba8()
+                                .expect("non-RGB8/RGBA8 images were converted above");
+                            let (w, h) = rgba.dimensions();
+                            (rgba.as_raw().as_slice(), (h, w), 4)
+                        },
+                        |rgb| {
+                            let (w, h) = rgb.dimensions();
+                            (rgb.as_raw().as_slice(), (h, w), 3)
+                        },
+                    )
+                })
+                .collect();
+            // `cuda_input`, `images`, and `converted` stay alive until inference completes.
+            match unsafe { pre.preprocess_batch(&views, target, input_ptr) } {
+                Ok(geoms) => geoms,
+                Err(e) => {
+                    let _ = pre.synchronize();
+                    return Err(e);
+                }
+            }
+        };
         let preprocess_time = start_preprocess.elapsed().as_secs_f64() * 1000.0 / n_images_f;
 
         let (dst_h, dst_w) = target;
-        let binding;
-        let start_inference;
-        // A graph model replays over its fixed device I/O and copies the outputs back itself.
-        let outputs = if let Some(graph) = graph_mut(&mut self.graph_io) {
-            start_inference = Instant::now();
-            self.backend
-                .ort_mut()
-                .run_binding(&graph.binding)
-                .map_err(|e| InferenceError::InferenceError(format!("run_binding: {e}")))?;
-            let pre = self
-                .cuda_preprocessor
-                .as_ref()
-                .expect("predict_cuda_pre invariant: cuda_preprocessor.is_some()");
-            pre.read_back(
-                graph
-                    .outputs
-                    .iter_mut()
-                    .map(|(ptr, host, _)| (*ptr, host.as_mut_slice())),
-            )?;
-            None
+        let binding = if self.graph_io.is_none() {
+            match self.device_binding() {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    if let Some(pre) = self.cuda_preprocessor.as_ref() {
+                        let _ = pre.synchronize();
+                    }
+                    return Err(e);
+                }
+            }
         } else {
-            binding = self.device_binding()?;
-            start_inference = Instant::now();
-            let outputs = self
-                .backend
-                .ort_mut()
-                .run_binding(&binding)
-                .map_err(|e| InferenceError::InferenceError(format!("run_binding: {e}")))?;
-            binding
-                .synchronize_outputs()
-                .map_err(|e| InferenceError::InferenceError(format!("sync_outputs: {e}")))?;
-            Some(outputs)
+            None
         };
-        let inference_time = start_inference.elapsed().as_secs_f64() * 1000.0 / n_images_f;
+
+        // Copy RGB8/RGBA8 frames for `Results.orig_img`. Large frames (>= 4 MB, e.g. 1080p/4K)
+        // and multi-image batches overlap with GPU inference via `rayon::in_place_scope` (keeping
+        // GPU work on the calling thread for CUDA graph affinity); smaller single frames copy
+        // inline while the async upload/kernel is already in flight, avoiding thread-pool wakeup.
+        let copy_bytes: usize = images
+            .iter()
+            .zip(&converted)
+            .filter(|(_, c)| c.is_none())
+            .map(|(img, _)| {
+                let (w, h) = img.dimensions();
+                (w as usize) * (h as usize) * 3
+            })
+            .sum();
+        let copy_frames = || {
+            let copy_one = |(image, conv): (&&DynamicImage, &Option<image::RgbImage>)| {
+                conv.is_none().then(|| image.to_rgb8())
+            };
+            if images.len() == 1 {
+                vec![copy_one((&images[0], &converted[0]))]
+            } else {
+                images.par_iter().zip(&converted).map(copy_one).collect()
+            }
+        };
+        let overlap_copy = images.len() > 1 || copy_bytes >= 4 * 1024 * 1024;
+        let mut copied_rgb = if overlap_copy {
+            Vec::new()
+        } else {
+            copy_frames()
+        };
+
+        let pre = self
+            .cuda_preprocessor
+            .as_ref()
+            .expect("predict_cuda_pre invariant: cuda_preprocessor.is_some()");
+        let (outputs, inference_time) = if overlap_copy {
+            let mut out = Ok((None, 0.0));
+            rayon::in_place_scope(|s| {
+                s.spawn(|_| copied_rgb = copy_frames());
+                out = Self::run_cuda_binding(
+                    &mut self.backend,
+                    &mut self.graph_io,
+                    binding.as_ref(),
+                    pre,
+                    n_images_f,
+                );
+            });
+            out?
+        } else {
+            Self::run_cuda_binding(
+                &mut self.backend,
+                &mut self.graph_io,
+                binding.as_ref(),
+                pre,
+                n_images_f,
+            )?
+        };
 
         // Postprocess reads only orig_shape, scale and padding: the input tensor never left
         // the device, so it stays empty.
-        let preprocessed: Vec<_> = frames
-            .iter()
-            .zip(&geoms)
-            .map(
-                |((_, h, w), (geom, scale))| crate::preprocessing::PreprocessResult {
-                    tensor: ndarray::Array4::<f32>::zeros((0, 0, 0, 0)),
-                    tensor_f16: None,
-                    orig_shape: (*h, *w),
-                    scale: *scale,
-                    padding: (geom.pad_top as f32, geom.pad_left as f32),
-                },
-            )
-            .collect();
-        // Reuse each frame's RGB buffer as the annotator's HWC array; no copy.
-        let image_arrays = frames
-            .into_iter()
-            .map(|(bytes, h, w)| {
-                Array3::from_shape_vec((h as usize, w as usize, 3), bytes)
-                    .map_err(|e| InferenceError::InferenceError(format!("Array3 from rgb: {e}")))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut preprocessed = Vec::with_capacity(images.len());
+        let mut image_arrays = Vec::with_capacity(images.len());
+        for ((conv, copied), (geom, scale)) in converted.into_iter().zip(copied_rgb).zip(&geoms) {
+            let rgb = conv
+                .or(copied)
+                .expect("every image was either converted up front or copied in parallel");
+            let (w, h) = rgb.dimensions();
+            preprocessed.push(crate::preprocessing::PreprocessResult {
+                tensor: ndarray::Array4::<f32>::zeros((0, 0, 0, 0)),
+                tensor_f16: None,
+                orig_shape: (h, w),
+                scale: *scale,
+                padding: (geom.pad_top as f32, geom.pad_left as f32),
+            });
+            image_arrays.push(
+                Array3::from_shape_vec((h as usize, w as usize, 3), rgb.into_raw())
+                    .map_err(|e| InferenceError::InferenceError(format!("Array3 from rgb: {e}")))?,
+            );
+        }
 
         let speed = Speed::new(preprocess_time, inference_time, 0.0);
         let inference_shape = (dst_h as u32, dst_w as u32);
