@@ -373,7 +373,7 @@ impl ModelMetadata {
     /// queries instead of the dense grid a YOLO detect head produces, so both ends of the
     /// pipeline branch on this.
     #[must_use]
-    pub fn is_rtdetr(&self) -> bool {
+    pub fn is_detr(&self) -> bool {
         matches!(self.head.as_str(), "RTDETRDecoder" | "DEIMDecoder")
     }
 
@@ -383,7 +383,7 @@ impl ModelMetadata {
     /// predictors.
     #[must_use]
     pub fn scale_fill(&self) -> bool {
-        self.scale_fill_key || self.is_rtdetr() || self.task == Task::Depth
+        self.scale_fill_key || self.is_detr() || self.task == Task::Depth
     }
 
     /// Input size recorded by the export, or the task default when it records none
@@ -661,12 +661,12 @@ channels: 3
     fn test_rtdetr_head_detection() {
         let yaml = "description: Ultralytics rt-detr-l model\ntask: detect\nhead: RTDETRDecoder";
         let m = ModelMetadata::from_yaml_str(yaml).unwrap();
-        assert!(m.is_rtdetr());
+        assert!(m.is_detr());
         assert_eq!(m.model_name(), "rt-detr-l");
         // A YOLO detect head, and an export without the key, are both not RT-DETR.
         let yolo = ModelMetadata::from_yaml_str("task: detect\nhead: Detect").unwrap();
-        assert!(!yolo.is_rtdetr());
-        assert!(!ModelMetadata::default().is_rtdetr());
+        assert!(!yolo.is_detr());
+        assert!(!ModelMetadata::default().is_detr());
         // A detect head stretches its input when the export records `scale_fill`.
         let stretched =
             ModelMetadata::from_yaml_str("task: detect\nhead: Detect\nscale_fill: True").unwrap();

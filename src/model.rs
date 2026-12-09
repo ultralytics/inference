@@ -1166,7 +1166,7 @@ impl YOLOModel {
                         inference_shape,
                         metadata.end2end,
                         metadata.kpt_shape,
-                        metadata.is_rtdetr(),
+                        metadata.is_detr(),
                     );
                     results.colors = Arc::clone(&metadata.colors);
                     results

@@ -926,21 +926,17 @@ fn build_instance_masks(
     let masks_flat = mask_coeffs.dot(&protos);
 
     let (oh, ow) = preprocess.orig_shape;
-    // Original size masks with `retina_masks`, tiling or streaming, otherwise input size ones
-    // cropped to the input-scale boxes. A stretched input has no letterbox padding to crop, so
-    // like the Ultralytics `retina_masks=False` path its masks come from the whole grid at the
-    // original size.
-    let native =
-        config.retina_masks || config.tile.is_some() || on_mask.is_some() || preprocess.stretched;
-    let (crop_boxes, (h, w), geometry) = if native {
-        let geometry = if preprocess.stretched {
-            (1, [0, 0, mw, mh])
-        } else {
-            mask_geometry(mh, mw, oh, ow)
-        };
-        (boxes_data, (oh, ow), geometry)
+    // A stretched input has no letterbox padding to crop, so like the Ultralytics
+    // `retina_masks=False` path its masks come from the whole grid at the original size.
+    // Otherwise original size masks with `retina_masks`, tiling or streaming, or input size
+    // ones cropped to the input-scale boxes.
+    let whole = (1, [0, 0, mw, mh]);
+    let (crop_boxes, (h, w), geometry) = if preprocess.stretched {
+        (boxes_data, (oh, ow), whole)
+    } else if config.retina_masks || config.tile.is_some() || on_mask.is_some() {
+        (boxes_data, (oh, ow), mask_geometry(mh, mw, oh, ow))
     } else {
-        (input.0, input.1, (1, [0, 0, mw, mh]))
+        (input.0, input.1, whole)
     };
     let apply =
         |mask_out: ArrayViewMut2<f32>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
