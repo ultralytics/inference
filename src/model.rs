@@ -1955,6 +1955,7 @@ impl YOLOModel {
                     orig_shape: (*h, *w),
                     scale: *scale,
                     padding: (geom.pad_top as f32, geom.pad_left as f32),
+                    stretched: self.metadata.scale_fill(),
                 },
             )
             .collect();

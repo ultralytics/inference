@@ -154,8 +154,8 @@ pub struct InferenceConfig {
     /// in `[0, 1)`. Defaults to `0.2`.
     pub tile_overlap: f32,
     /// Whether to build segmentation masks at the original image size like the Ultralytics
-    /// `retina_masks` argument, instead of the model input size. Defaults to `true`. Tiling and
-    /// streamed masks always use the original size.
+    /// `retina_masks` argument, instead of the model input size. Defaults to `true`. Tiling,
+    /// streamed masks and models that stretch their input always use the original size.
     pub retina_masks: bool,
     /// Class IDs to filter predictions. If `None`, all classes are returned.
     /// Useful for focusing on specific objects in multi-class detection tasks.

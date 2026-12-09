@@ -926,10 +926,17 @@ fn build_instance_masks(
 
     let (oh, ow) = preprocess.orig_shape;
     // Original size masks with `retina_masks`, tiling or streaming, otherwise input size ones
-    // cropped to the input-scale boxes.
-    let native = config.retina_masks || config.tile.is_some() || on_mask.is_some();
+    // cropped to the input-scale boxes. A stretched input has no letterbox padding to crop, so
+    // like Ultralytics its masks come from the whole grid at the original size.
+    let native =
+        config.retina_masks || config.tile.is_some() || on_mask.is_some() || preprocess.stretched;
     let (crop_boxes, (h, w), geometry) = if native {
-        (boxes_data, (oh, ow), mask_geometry(mh, mw, oh, ow))
+        let geometry = if preprocess.stretched {
+            (1, [0, 0, mw, mh])
+        } else {
+            mask_geometry(mh, mw, oh, ow)
+        };
+        (boxes_data, (oh, ow), geometry)
     } else {
         (input.0, input.1, (1, [0, 0, mw, mh]))
     };
@@ -2828,6 +2835,7 @@ mod tests {
             orig_shape: orig,
             scale: (1.0, 1.0),
             padding: (0.0, 0.0),
+            stretched: false,
         }
     }
 

@@ -106,6 +106,8 @@ pub struct PreprocessResult {
     pub scale: (f32, f32),
     /// Padding applied (`pad_top`, `pad_left`).
     pub padding: (f32, f32),
+    /// Whether the image was stretched to the input size (scale-fill) rather than letterboxed.
+    pub stretched: bool,
 }
 
 /// Geometry parameters resolved by letterbox layout.
@@ -206,6 +208,7 @@ fn build_preprocess_result(
         orig_shape: (orig_height, orig_width),
         scale,
         padding: (geom.pad_top as f32, geom.pad_left as f32),
+        stretched: stretch,
     }
 }
 
@@ -672,6 +675,7 @@ pub fn preprocess_image_center_crop(
         orig_shape,
         scale,
         padding,
+        stretched: false,
     }
 }
 
