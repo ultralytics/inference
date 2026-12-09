@@ -339,20 +339,16 @@ impl YOLOModel {
         // ONNX file, so only its last MiB is searched.
         #[cfg(feature = "tensorrt")]
         let (deformable, rtdetr) = {
-            let tail = if matches!(config.device, None | Some(crate::Device::TensorRt(_))) {
-                std::fs::File::open(path)
-                    .and_then(|mut file| {
-                        use std::io::{Read, Seek, SeekFrom};
-                        let len = file.seek(SeekFrom::End(0))?;
-                        file.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
-                        let mut tail = Vec::new();
-                        file.read_to_end(&mut tail)?;
-                        Ok(tail)
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            use std::io::{Read, Seek, SeekFrom};
+            let mut tail = Vec::new();
+            if matches!(config.device, None | Some(crate::Device::TensorRt(_)))
+                && let Ok(mut file) = std::fs::File::open(path)
+            {
+                let _ = file
+                    .seek(SeekFrom::End(0))
+                    .and_then(|len| file.seek(SeekFrom::Start(len.saturating_sub(1 << 20))))
+                    .and_then(|_| file.read_to_end(&mut tail));
+            }
             let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
             // TensorRT 10.13+, every TensorRT this CUDA 13 build can load, miscompiles the fused
             // deformable attention of this decoder head at every precision and optimization level,

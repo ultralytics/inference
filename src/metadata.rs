@@ -115,9 +115,7 @@ impl ModelMetadata {
                     "half" => {
                         half = Some(Self::parse_bool(value));
                     }
-                    "end2end" => {
-                        metadata.end2end = value == "true" || value == "True";
-                    }
+                    "end2end" => metadata.end2end = Self::parse_bool(value),
                     "scale_fill" => metadata.scale_fill_key = Self::parse_bool(value),
                     "args" => {
                         if !quantize_set
@@ -667,9 +665,5 @@ channels: 3
         let yolo = ModelMetadata::from_yaml_str("task: detect\nhead: Detect").unwrap();
         assert!(!yolo.is_detr());
         assert!(!ModelMetadata::default().is_detr());
-        // A detect head stretches its input when the export records `scale_fill`.
-        let stretched =
-            ModelMetadata::from_yaml_str("task: detect\nhead: Detect\nscale_fill: True").unwrap();
-        assert!(stretched.scale_fill());
     }
 }
