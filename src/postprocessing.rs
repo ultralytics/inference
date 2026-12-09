@@ -39,7 +39,7 @@ const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.
 ///
 /// `fmap` is the finest feature map of shape `[1, C, H, W]` that a `features` output holds. The
 /// four points of a box are sampled bilinearly through the letterbox of `pre`, normalized per
-/// point and pooled to 64 values when `4 * C` allows. A rotated box takes its points inside its
+/// point and pooled to 256 values when `4 * C` allows. A rotated box takes its points inside its
 /// corners.
 #[must_use]
 #[allow(clippy::cast_precision_loss, clippy::suboptimal_flops)]
@@ -73,8 +73,8 @@ pub fn sample_features(
     };
     let (ih, iw) = results.inference_shape;
     let ((sy, sx), (top, left)) = (pre.scale, pre.padding);
-    let dim = if (4 * c).is_multiple_of(64) {
-        64
+    let dim = if (4 * c).is_multiple_of(256) {
+        256
     } else {
         4 * c
     };

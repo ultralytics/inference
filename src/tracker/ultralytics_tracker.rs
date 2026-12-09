@@ -80,6 +80,14 @@ fn maximize(gain: &Array2<f64>) -> Vec<(usize, usize)> {
     assign(&gain.mapv(|g| 2.0 - g), 8.0).0
 }
 
+/// Scale `v` to unit length.
+fn unit(v: &mut [f64]) {
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-8);
+    for x in v {
+        *x /= norm;
+    }
+}
+
 /// One identity, its motion posterior and its confidence statistics.
 #[derive(Debug, Clone)]
 struct Ut {
@@ -113,6 +121,8 @@ struct Ut {
 struct App {
     mean: Vec<f64>,
     var: Vec<f64>,
+    /// The unit per-point descriptor, which ranks the candidates of a detection against each other.
+    full: Vec<f64>,
     /// Seconds of the latest trusted observation.
     time: f64,
 }
@@ -121,15 +131,21 @@ impl App {
     /// Move toward the features of `d` at `rate`, less where its point is hidden.
     fn learn(&mut self, d: &Det, rate: f64, time: f64) {
         let dim = d.feat.len();
+        let mut mean_alpha = 0.0;
         for c in 0..dim {
             let trust = d
                 .quad
                 .map_or(1.0, |q| 1.0 - 0.75 * (1.0 - q[c / (dim / 4)]));
             let alpha = rate * trust;
+            mean_alpha += alpha / dim as f64;
             let diff = d.feat[c] - self.mean[c];
             self.mean[c] += alpha * diff;
             self.var[c] = (1.0 - alpha) * (self.var[c] + alpha * diff * diff);
         }
+        for (f, g) in self.full.iter_mut().zip(&d.full) {
+            *f += mean_alpha * (g - *f);
+        }
+        unit(&mut self.full);
         self.time = time;
     }
 }
@@ -224,8 +240,10 @@ struct Det {
     /// Trust in the left, top, right and bottom edges, below 1 where an edge is hidden.
     low: V2,
     high: V2,
-    /// Normalized detector features, empty without them.
+    /// Normalized detector features, empty without them, pooled to 64 values when they allow it.
     feat: Vec<f64>,
+    /// The unit per-point features before pooling.
+    full: Vec<f64>,
     /// Visibility of the four sampled points, which is known for axis-aligned boxes.
     quad: Option<V4>,
 }
@@ -409,6 +427,7 @@ impl UltralyticsTracker {
     fn associate(&self, dets: &[Det], shape: (usize, usize), low_thresh: f64) -> Vec<i64> {
         let (overlap, mut score, gate) = self.geometry(dets);
         self.appearance(dets, &overlap, &gate, &mut score);
+        self.rank_known(dets, &gate, &mut score);
         let (h, w) = (shape.0 as f64, shape.1 as f64);
         for (i, t) in self.tracks.iter().enumerate() {
             let age = self.time - t.last;
@@ -554,6 +573,27 @@ impl UltralyticsTracker {
                     },
                 );
                 score[[i, j]] += 0.4 * ((0.5 + total).clamp(0.0, 1.0) - 0.3) * scale;
+            }
+        }
+    }
+
+    /// Rank the known tracks that gate a detection against each other by their per-point
+    /// descriptors, zero-mean per detection.
+    fn rank_known(&self, dets: &[Det], gate: &Array2<bool>, score: &mut Array2<f64>) {
+        for (j, d) in dets.iter().enumerate() {
+            let known: Vec<(usize, f64)> = (0..self.tracks.len())
+                .filter(|&i| gate[[i, j]])
+                .filter_map(|i| {
+                    let app = self.tracks[i].app.as_ref()?;
+                    let dot = app.full.iter().zip(&d.full).map(|(a, b)| a * b).sum();
+                    Some((i, dot))
+                })
+                .collect();
+            if known.len() >= 2 {
+                let mean = known.iter().map(|k| k.1).sum::<f64>() / known.len() as f64;
+                for (i, dot) in known {
+                    score[[i, j]] += dot - mean;
+                }
             }
         }
     }
@@ -789,6 +829,7 @@ impl UltralyticsTracker {
             let app = t.app.get_or_insert_with(|| App {
                 mean: d.feat.clone(),
                 var: vec![0.3 / dim as f64; dim],
+                full: d.full.clone(),
                 time,
             });
             app.learn(d, rate, time);
@@ -882,11 +923,20 @@ impl UltralyticsTracker {
         let mut dets: Vec<Det> = idx
             .iter()
             .map(|&i| {
-                let feat = feats.map_or_else(Vec::new, |(f, _)| {
-                    let row: Vec<f64> = f.row(i).iter().map(|&v| f64::from(v)).collect();
-                    let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-8);
-                    row.into_iter().map(|v| v / norm).collect()
+                let mut full: Vec<f64> = feats.map_or_else(Vec::new, |(f, _)| {
+                    f.row(i).iter().map(|&v| f64::from(v)).collect()
                 });
+                unit(&mut full);
+                // Scene-relative evidence pools 64 channels; the full descriptor ranks candidates.
+                let mut feat = if !full.is_empty() && full.len().is_multiple_of(64) {
+                    let group = full.len() / 64;
+                    full.chunks(group)
+                        .map(|g| g.iter().sum::<f64>() / group as f64)
+                        .collect()
+                } else {
+                    full.clone()
+                };
+                unit(&mut feat);
                 let b = boxes[i].map(f64::from);
                 let size = [(b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0)];
                 Det {
@@ -903,6 +953,7 @@ impl UltralyticsTracker {
                     low: [1.0; 2],
                     high: [1.0; 2],
                     feat,
+                    full,
                     quad: None,
                 }
             })
@@ -982,6 +1033,7 @@ impl UltralyticsTracker {
                 app: (!d.feat.is_empty()).then(|| App {
                     mean: d.feat.clone(),
                     var: vec![0.3 / d.feat.len() as f64; d.feat.len()],
+                    full: d.full.clone(),
                     time,
                 }),
             });
@@ -1132,6 +1184,7 @@ mod tests {
             low: [1.0; 2],
             high: [1.0; 2],
             feat: Vec::new(),
+            full: Vec::new(),
             quad: None,
         }
     }
