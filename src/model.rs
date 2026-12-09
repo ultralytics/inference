@@ -354,8 +354,9 @@ impl YOLOModel {
                 Vec::new()
             };
             let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
-            // TensorRT 10.13+ miscompiles the fused deformable attention of this decoder head at
-            // every precision and optimization level, so its models skip TensorRT.
+            // TensorRT 10.13+, every TensorRT this CUDA 13 build can load, miscompiles the fused
+            // deformable attention of this decoder head at every precision and optimization level,
+            // so its models skip TensorRT.
             let deformable = has_head(b"DEIMDecoder");
             // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3.
             let rtdetr = config.quantize == Some(Quantization::Fp16) && has_head(b"RTDETRDecoder");
