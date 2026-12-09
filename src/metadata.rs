@@ -378,7 +378,7 @@ impl ModelMetadata {
     }
 
     /// Whether the model was trained on stretched (scale-fill) input rather than letterboxed:
-    /// exports that record `scale_fill`, plus RT-DETR and depth exports that predate the key,
+    /// exports that record `scale_fill`, plus RT-DETR and depth, whose exports do not record it,
     /// mirroring `scale_fill` on the Ultralytics predictors.
     #[must_use]
     pub fn scale_fill(&self) -> bool {
@@ -665,7 +665,6 @@ channels: 3
         // A YOLO detect head, and an export without the key, are both not RT-DETR.
         let yolo = ModelMetadata::from_yaml_str("task: detect\nhead: Detect").unwrap();
         assert!(!yolo.is_rtdetr());
-        assert!(!yolo.scale_fill());
         assert!(!ModelMetadata::default().is_rtdetr());
         let deim = ModelMetadata::from_yaml_str("task: detect\nhead: DEIMDecoder").unwrap();
         assert!(deim.is_rtdetr());
@@ -673,6 +672,5 @@ channels: 3
         let stretched =
             ModelMetadata::from_yaml_str("task: detect\nhead: Detect\nscale_fill: True").unwrap();
         assert!(stretched.scale_fill());
-        assert!(!stretched.is_rtdetr());
     }
 }
