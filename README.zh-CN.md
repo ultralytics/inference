@@ -253,7 +253,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.65 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.66 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -273,7 +273,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.65 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.66 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -396,7 +396,7 @@ YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并�
 ```toml
 # crates.io 稳定版本
 [dependencies]
-ultralytics-inference = "0.0.65"
+ultralytics-inference = "0.0.66"
 ```
 
 ```toml
@@ -631,7 +631,7 @@ inference/
 │   ├── ocr.rs              # 场景文字识别（YOLO26-Text + PaddleOCR）
 │   ├── openvino.rs         # 原生 OpenVINO IR 运行时（openvino-native feature）
 │   ├── results.rs          # Results, Boxes, Masks, Keypoints, Probs, Obb, SemanticMask, DepthMap
-│   ├── preprocessing.rs    # 图片预处理（letterbox、RT-DETR 和深度模型的拉伸缩放、normalize、SIMD）
+│   ├── preprocessing.rs    # 图片预处理（letterbox、scale-fill 拉伸缩放、normalize、SIMD）
 │   ├── postprocessing.rs   # 所有任务的后处理（检测 NMS/decode、语义分割 argmax、深度 resize）
 │   ├── metadata.rs         # ONNX 模型元数据解析
 │   ├── source.rs           # 输入源处理（图片、视频、摄像头）
@@ -725,7 +725,7 @@ cargo build --release --features "cuda,tensorrt"
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.65", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.66", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 

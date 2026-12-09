@@ -335,19 +335,36 @@ impl YOLOModel {
             }
         };
 
-        // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3. The
-        // metadata sits at the end of an ONNX file, so only its last MiB is searched.
+        // The decoder head picks the TensorRT handling below. The metadata sits at the end of an
+        // ONNX file, so only its last MiB is searched.
         #[cfg(feature = "tensorrt")]
-        let rtdetr = config.quantize == Some(Quantization::Fp16)
-            && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
-            && std::fs::File::open(path).is_ok_and(|mut file| {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut tail = Vec::new();
-                file.seek(SeekFrom::End(0))
+        let (deformable, rtdetr) = {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut tail = Vec::new();
+            if matches!(config.device, None | Some(crate::Device::TensorRt(_)))
+                && let Ok(mut file) = std::fs::File::open(path)
+            {
+                let _ = file
+                    .seek(SeekFrom::End(0))
                     .and_then(|len| file.seek(SeekFrom::Start(len.saturating_sub(1 << 20))))
-                    .and_then(|_| file.read_to_end(&mut tail))
-                    .is_ok_and(|_| tail.windows(13).any(|w| w == b"RTDETRDecoder"))
-            });
+                    .and_then(|_| file.read_to_end(&mut tail));
+            }
+            let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
+            // TensorRT 10.13+, every TensorRT this CUDA 13 build can load, miscompiles the fused
+            // deformable attention of this decoder head at every precision and optimization level,
+            // so its models skip TensorRT.
+            let deformable = has_head(b"DEIMDecoder");
+            // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3.
+            let rtdetr = config.quantize == Some(Quantization::Fp16) && has_head(b"RTDETRDecoder");
+            (deformable, rtdetr)
+        };
+        #[cfg(feature = "tensorrt")]
+        if deformable {
+            warn!("TensorRT miscompiles this model's decoder head; skipping TensorRT");
+            if let Some(crate::Device::TensorRt(i)) = config.device {
+                config.device = Some(crate::Device::Cuda(i));
+            }
+        }
 
         // Tried on TensorRT with the GPU preprocess; `graph_capturable` confirms it below. A
         // model found unfit is marked in its engine cache, so later loads skip the attempt.
@@ -356,6 +373,7 @@ impl YOLOModel {
         #[cfg(feature = "cuda-preprocess")]
         let cuda_graph = graph
             && cuda_pre_stream.is_some()
+            && !deformable
             && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
             && !graph_marker.exists();
         #[cfg(all(feature = "tensorrt", not(feature = "cuda-preprocess")))]
@@ -450,17 +468,19 @@ impl YOLOModel {
         } else {
             // Default: Register all available providers in preference order
             #[cfg(feature = "tensorrt")]
-            eps.push((
-                Self::build_tensorrt_ep(
-                    path,
-                    0,
-                    config.quantize,
-                    rtdetr,
-                    cuda_graph,
-                    cuda_pre_stream_ptr,
-                ),
-                "TensorRTExecutionProvider",
-            ));
+            if !deformable {
+                eps.push((
+                    Self::build_tensorrt_ep(
+                        path,
+                        0,
+                        config.quantize,
+                        rtdetr,
+                        cuda_graph,
+                        cuda_pre_stream_ptr,
+                    ),
+                    "TensorRTExecutionProvider",
+                ));
+            }
 
             #[cfg(feature = "cuda")]
             eps.push((
@@ -1134,7 +1154,7 @@ impl YOLOModel {
                         inference_shape,
                         metadata.end2end,
                         metadata.kpt_shape,
-                        metadata.is_rtdetr(),
+                        metadata.is_detr(),
                     );
                     results.colors = Arc::clone(&metadata.colors);
                     results
@@ -1432,6 +1452,7 @@ impl YOLOModel {
             "channels",
             "args",
             "end2end",
+            "scale_fill",
             "kpt_shape",
         ];
 
@@ -1634,8 +1655,8 @@ impl YOLOModel {
     }
 
     /// Whether rectangular inference applies: requested in the config and supported by
-    /// the model. Fixed-shape models must letterbox to their own input size, and RT-DETR and
-    /// depth scale-fill their square input, so neither leaves a rectangle to trim.
+    /// the model. Fixed-shape models must letterbox to their own input size, and models that
+    /// stretch their input fill a square one, so neither leaves a rectangle to trim.
     fn rect_enabled(&self) -> bool {
         self.config.rect
             && self.is_dynamic
@@ -1934,8 +1955,8 @@ impl YOLOModel {
         };
         let inference_time = start_inference.elapsed().as_secs_f64() * 1000.0 / n_images_f;
 
-        // Postprocess reads only orig_shape, scale and padding: the input tensor never left
-        // the device, so it stays empty.
+        // Postprocess reads only orig_shape, scale, padding and stretched: the input tensor
+        // never left the device, so it stays empty.
         let preprocessed: Vec<_> = frames
             .iter()
             .zip(&geoms)
@@ -1946,6 +1967,7 @@ impl YOLOModel {
                     orig_shape: (*h, *w),
                     scale: *scale,
                     padding: (geom.pad_top as f32, geom.pad_left as f32),
+                    stretched: self.metadata.scale_fill(),
                 },
             )
             .collect();

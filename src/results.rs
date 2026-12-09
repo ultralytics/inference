@@ -848,7 +848,8 @@ impl Boxes {
 #[derive(Debug, Clone)]
 pub struct Masks {
     /// Binary masks with shape (N, H, W), 1.0 inside each object. Masks use the original image
-    /// size by default, or the model input size with `retina_masks = false` and no tiling.
+    /// size by default, or the model input size with `retina_masks = false`, no tiling and a
+    /// letterboxed input.
     pub data: Array3<f32>,
     /// Original image shape (height, width).
     pub orig_shape: (u32, u32),

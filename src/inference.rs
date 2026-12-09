@@ -144,8 +144,8 @@ pub struct InferenceConfig {
     /// Whether to save individual frames instead of a video file when input is video.
     /// Defaults to `false` (save as video).
     pub save_frames: bool,
-    /// Whether to use minimal padding (rectangular inference). Defaults to `true`. RT-DETR and depth
-    /// models stretch to a square input instead, so they ignore it.
+    /// Whether to use minimal padding (rectangular inference). Defaults to `true`. Models that
+    /// stretch their input to a square instead ignore it.
     pub rect: bool,
     /// Tile size in pixels for overlapping-window inference on large images, like the Ultralytics `tile`
     /// argument. `Some(0)` tiles at the inference size. Defaults to `None` (no tiling).
@@ -154,8 +154,8 @@ pub struct InferenceConfig {
     /// in `[0, 1)`. Defaults to `0.2`.
     pub tile_overlap: f32,
     /// Whether to build segmentation masks at the original image size like the Ultralytics
-    /// `retina_masks` argument, instead of the model input size. Defaults to `true`. Tiling and
-    /// streamed masks always use the original size.
+    /// `retina_masks` argument, instead of the model input size. Defaults to `true`. Tiling,
+    /// streamed masks and models that stretch their input always use the original size.
     pub retina_masks: bool,
     /// Class IDs to filter predictions. If `None`, all classes are returned.
     /// Useful for focusing on specific objects in multi-class detection tasks.

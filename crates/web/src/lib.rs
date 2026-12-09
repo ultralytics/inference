@@ -244,8 +244,8 @@ fn build_tflite_metadata(model_bytes: &[u8]) -> Result<ModelMetadata, JsError> {
 }
 
 /// Build the original RGB image (HWC u8, for postprocess coordinate scaling) and
-/// the NCHW f32 input tensor. Classification center-crops, RT-DETR and depth scale-fill,
-/// every other task letterboxes. Shared by the ONNX and LiteRT paths.
+/// the NCHW f32 input tensor. Classification center-crops, models that stretch their input
+/// scale-fill, every other model letterboxes. Shared by the ONNX and LiteRT paths.
 fn preprocess_image(
     dynimg: image::DynamicImage,
     imgsz: (usize, usize),
@@ -869,10 +869,10 @@ impl YoloPipeline {
         // coordinates normalized to [0, 1]; the shared postprocess expects
         // model-input pixels. Scale them on the detection head in place.
         //
-        // RT-DETR is the exception: its decoder already emits normalized boxes on every
+        // DETR-style decoders are the exception: they already emit normalized boxes on every
         // backend, and the shared postprocess denormalizes them itself, so scaling here
         // would apply the input size twice and collapse every box onto the image bounds.
-        if !self.metadata.is_rtdetr() {
+        if !self.metadata.is_detr() {
             denormalize_head(
                 &mut bufs[0],
                 &shape_vecs[0],
@@ -954,7 +954,7 @@ fn decode_views(
         inference_shape,
         m.end2end,
         m.kpt_shape,
-        m.is_rtdetr(),
+        m.is_detr(),
         &mut |mask, box_data| {
             let mask = InstanceMask::new(mask, box_data, &m.colors);
             if tracking {
@@ -994,7 +994,7 @@ fn loose_results(
         inference_shape,
         m.end2end,
         m.kpt_shape,
-        m.is_rtdetr(),
+        m.is_detr(),
     )
 }
 
