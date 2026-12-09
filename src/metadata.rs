@@ -54,6 +54,9 @@ pub struct ModelMetadata {
     /// Whether the graph uses the NMS-free one-to-one head, from the `end2end` metadata key
     /// (selected with `nms=False` when available; output: `[B, max_det, 6+extra]`).
     pub end2end: bool,
+    /// The `scale_fill` metadata key: whether the export was trained on stretched input. Use
+    /// [`Self::scale_fill`], which also covers RT-DETR-style decoder heads and depth.
+    pub scale_fill_key: bool,
     /// Pose keypoint shape as (`num_keypoints`, `dims`), e.g. (17, 3).
     pub kpt_shape: Option<(usize, usize)>,
 }
@@ -112,9 +115,8 @@ impl ModelMetadata {
                     "half" => {
                         half = Some(Self::parse_bool(value));
                     }
-                    "end2end" => {
-                        metadata.end2end = value == "true" || value == "True";
-                    }
+                    "end2end" => metadata.end2end = Self::parse_bool(value),
+                    "scale_fill" => metadata.scale_fill_key = Self::parse_bool(value),
                     "args" => {
                         if !quantize_set
                             && let Some(value) = Self::parse_args_value(value, "quantize")
@@ -363,21 +365,23 @@ impl ModelMetadata {
         self.names.get(&class_id).map(String::as_str)
     }
 
-    /// Whether the export uses the RT-DETR transformer decoder head.
+    /// Whether the export's detect head is a DETR-style transformer decoder, such as RT-DETR's.
     ///
-    /// RT-DETR runs on a scale-filled input and emits normalized `[cx, cy, w, h, score, class]`
+    /// These heads run on a scale-filled input and emit normalized `[cx, cy, w, h, score, class]`
     /// queries instead of the dense grid a YOLO detect head produces, so both ends of the
     /// pipeline branch on this.
     #[must_use]
-    pub fn is_rtdetr(&self) -> bool {
-        self.head == "RTDETRDecoder"
+    pub fn is_detr(&self) -> bool {
+        matches!(self.head.as_str(), "RTDETRDecoder" | "DEIMDecoder")
     }
 
     /// Whether the model was trained on stretched (scale-fill) input rather than letterboxed:
-    /// RT-DETR and depth, mirroring `scale_fill` on the Ultralytics predictors.
+    /// exports that record `scale_fill`, plus RT-DETR-style decoder heads and depth, which stretch
+    /// whether or not their export records it, mirroring `scale_fill` on the Ultralytics
+    /// predictors.
     #[must_use]
     pub fn scale_fill(&self) -> bool {
-        self.is_rtdetr() || self.task == Task::Depth
+        self.scale_fill_key || self.is_detr() || self.task == Task::Depth
     }
 
     /// Input size recorded by the export, or the task default when it records none
@@ -430,6 +434,7 @@ impl Default for ModelMetadata {
             names: Arc::new(HashMap::new()),
             colors: Arc::default(),
             end2end: false,
+            scale_fill_key: false,
             kpt_shape: None,
         }
     }
@@ -654,11 +659,11 @@ channels: 3
     fn test_rtdetr_head_detection() {
         let yaml = "description: Ultralytics rt-detr-l model\ntask: detect\nhead: RTDETRDecoder";
         let m = ModelMetadata::from_yaml_str(yaml).unwrap();
-        assert!(m.is_rtdetr());
+        assert!(m.is_detr());
         assert_eq!(m.model_name(), "rt-detr-l");
         // A YOLO detect head, and an export without the key, are both not RT-DETR.
         let yolo = ModelMetadata::from_yaml_str("task: detect\nhead: Detect").unwrap();
-        assert!(!yolo.is_rtdetr());
-        assert!(!ModelMetadata::default().is_rtdetr());
+        assert!(!yolo.is_detr());
+        assert!(!ModelMetadata::default().is_detr());
     }
 }
