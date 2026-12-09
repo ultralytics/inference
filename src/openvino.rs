@@ -13,13 +13,16 @@ use openvino::{
     CompiledModel, Core, DeviceType, ElementType, InferRequest, PartialShape, RwPropertyKey, Shape,
     Tensor,
 };
+use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
 
 use crate::Device;
 use crate::error::{InferenceError, Result};
 
 /// A compiled `OpenVINO` model with one reusable inference request.
 pub struct OvSession {
-    // Declared in drop order: the request goes before the model, the model before the core.
+    // Declared in drop order: the input tensor goes before the request, the request before the
+    // model, and the model before the core.
+    input: Tensor,
     request: InferRequest,
     _compiled: CompiledModel,
     _core: Core,
@@ -28,8 +31,6 @@ pub struct OvSession {
     outputs: usize,
     /// The only output is a `uint8` class map, as in semantic exports with `ArgMax` baked in.
     mask_output: bool,
-    /// The input tensor, filled by every run.
-    input: Tensor,
 }
 
 fn load_err(e: impl std::fmt::Display) -> InferenceError {
@@ -200,17 +201,26 @@ impl OvSession {
             )
             .map_err(load_err)?;
         }
+        // Mirror the ONNX Runtime OpenVINO EP cache (`.ov_cache/`) so repeat CPU/NPU loads skip
+        // recompilation; GPUs keep their own driver kernel cache and skip disk caching.
+        if let Some(cache_dir) = crate::io::ov_cache_dir(xml, &name) {
+            let _ = core.set_property(
+                &device,
+                &RwPropertyKey::CacheDir,
+                &cache_dir.to_string_lossy(),
+            );
+        }
         let compiled = core.compile_model(&model, device).map_err(load_err)?;
-        let mut request = compiled.create_infer_request().map_err(load_err)?;
-        let input = Tensor::new(ElementType::F32, &Shape::new(&dims).map_err(load_err)?)
-            .map_err(load_err)?;
-        request.set_input_tensor(&input).map_err(load_err)?;
+        let request = compiled.create_infer_request().map_err(load_err)?;
+        // Reuse the request's own input tensor so the plugin keeps its aligned/device-optimal
+        // allocation instead of replacing it with a fresh host buffer.
+        let input = request.get_input_tensor().map_err(load_err)?;
         Ok(Self {
+            input,
             request,
             _compiled: compiled,
             _core: core,
             input_dims: dims,
-            input,
             outputs,
             mask_output,
         })
@@ -233,20 +243,32 @@ impl OvSession {
         inputs: impl IntoIterator<Item = &'a Array4<f32>>,
     ) -> Result<Vec<Tensor>> {
         let data = self.input.get_data_mut::<f32>().map_err(run_err)?;
-        let mut filled = 0;
-        for input in inputs {
-            let input = input.as_standard_layout();
-            let src = input.as_slice().expect("standard layout is contiguous");
-            data.get_mut(filled..filled + src.len())
-                .ok_or_else(|| run_err("input is larger than the model input"))?
-                .copy_from_slice(src);
-            filled += src.len();
-        }
-        if filled != data.len() {
+        let bufs: Vec<_> = inputs.into_iter().map(|a| a.as_standard_layout()).collect();
+        let slices: Vec<&[f32]> = bufs
+            .iter()
+            .map(|a| a.as_slice().expect("standard layout is contiguous"))
+            .collect();
+        let total: usize = slices.iter().map(|s| s.len()).sum();
+        if total != data.len() {
             return Err(run_err(format!(
-                "input has {filled} values, the model takes {}",
+                "input has {total} values, the model takes {}",
                 data.len()
             )));
+        }
+        if slices.len() > 1
+            && let Some(first) = slices.first()
+            && slices.iter().all(|s| s.len() == first.len())
+            && !first.is_empty()
+        {
+            data.par_chunks_mut(first.len())
+                .zip(&slices)
+                .for_each(|(dst, src)| dst.copy_from_slice(src));
+        } else {
+            let mut filled = 0;
+            for src in slices {
+                data[filled..filled + src.len()].copy_from_slice(src);
+                filled += src.len();
+            }
         }
         self.request.infer().map_err(run_err)?;
         (0..self.outputs)
