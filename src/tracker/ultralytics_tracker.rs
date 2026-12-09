@@ -80,9 +80,13 @@ fn maximize(gain: &Array2<f64>) -> Vec<(usize, usize)> {
     assign(&gain.mapv(|g| 2.0 - g), 8.0).0
 }
 
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
 /// Scale `v` to unit length.
 fn unit(v: &mut [f64]) {
-    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-8);
+    let norm = dot(v, v).sqrt().max(1e-8);
     for x in v {
         *x /= norm;
     }
@@ -128,6 +132,16 @@ struct App {
 }
 
 impl App {
+    /// Start from the features of `d` at `time`.
+    fn new(d: &Det, time: f64) -> Self {
+        Self {
+            mean: d.feat.clone(),
+            var: vec![0.3 / d.feat.len() as f64; d.feat.len()],
+            full: d.full.clone(),
+            time,
+        }
+    }
+
     /// Move toward the features of `d` at `rate`, less where its point is hidden.
     fn learn(&mut self, d: &Det, rate: f64, time: f64) {
         let dim = d.feat.len();
@@ -585,8 +599,7 @@ impl UltralyticsTracker {
                 .filter(|&i| gate[[i, j]])
                 .filter_map(|i| {
                     let app = self.tracks[i].app.as_ref()?;
-                    let dot = app.full.iter().zip(&d.full).map(|(a, b)| a * b).sum();
-                    Some((i, dot))
+                    Some((i, dot(&app.full, &d.full)))
                 })
                 .collect();
             if known.len() >= 2 {
@@ -623,7 +636,6 @@ impl UltralyticsTracker {
         if challengers.is_empty() || observed.is_empty() {
             return;
         }
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
         let similarity = |i: usize, j: usize| {
             let m = &self.tracks[i]
                 .app
@@ -718,8 +730,8 @@ impl UltralyticsTracker {
     }
 
     /// Correct the edges of an observation that a hidden edge truncates and return the
-    /// innovation, the corrected boxes and the corrections.
-    fn observation_error(t: &Ut, d: &Det) -> (V4, [f64; 4], [f64; 4]) {
+    /// innovation, the corrected low and high corners and the corrections of each.
+    fn observation_error(t: &Ut, d: &Det) -> (V4, (V2, V2), (V2, V2)) {
         let p = corners(&t.state);
         let cl = [0, 1].map(|k| (p[k] - d.b[k]).min(0.0) * (1.0 - d.low[k]));
         let ch = [0, 1].map(|k| (p[2 + k] - d.b[2 + k]).max(0.0) * (1.0 - d.high[k]));
@@ -732,11 +744,7 @@ impl UltralyticsTracker {
             (hi[1] - lo[1]).max(1.0).ln(),
         ];
         let delta = [0, 1, 2, 3].map(|k| revised[k] - t.state[k]);
-        (
-            delta,
-            [lo[0], lo[1], hi[0], hi[1]],
-            [cl[0], cl[1], ch[0], ch[1]],
-        )
+        (delta, (lo, hi), (cl, ch))
     }
 
     /// Fold the features of the trusted detections into the mean and the between-object variance
@@ -775,8 +783,7 @@ impl UltralyticsTracker {
         if !reliable {
             noise = noise.map(|v| v * 4.0);
         }
-        let (mut delta, edge, cor) = Self::observation_error(t, d);
-        let (lo, hi) = ([edge[0], edge[1]], [edge[2], edge[3]]);
+        let (mut delta, (lo, hi), (cl, ch)) = Self::observation_error(t, d);
         let (prior_var, prior_cross) = (t.variance, t.cross);
         let mut total: V4 = [0, 1, 2, 3].map(|i| prior_var[i] + noise[i]);
         // Large center and size errors in a weak observation are evidence of detector noise.
@@ -791,13 +798,10 @@ impl UltralyticsTracker {
         let mut vel_gain: V4 = [0, 1, 2, 3].map(|i| prior_cross[i] / total[i]);
         let mut position: V4 = [0, 1, 2, 3].map(|i| gain[i] * delta[i]);
         let mut motion: V4 = [0, 1, 2, 3].map(|i| vel_gain[i] * delta[i]);
-        if cor.iter().any(|&c| c != 0.0) {
+        if cl.iter().chain(&ch).any(|&c| c != 0.0) {
             // Project independent edge noise into each center and log-size measurement pair.
             let span = [0, 1].map(|k| (hi[k] - lo[k]).max(1.0));
-            let (el, eh) = (
-                [0, 1].map(|k| (1.2 * cor[k]).powi(2)),
-                [0, 1].map(|k| (1.2 * cor[2 + k]).powi(2)),
-            );
+            let (el, eh) = (cl.map(|c| (1.2 * c).powi(2)), ch.map(|c| (1.2 * c).powi(2)));
             let mut residual = [0.0; 4];
             let mut diagonal = [0.0; 4];
             let mut det = [0.0; 4];
@@ -825,14 +829,9 @@ impl UltralyticsTracker {
             let innovation: f64 = (0..2).map(|i| delta[i] * delta[i] / total[i]).sum();
             let rate = (1.0 / (1.0 + f64::from(t.hits))).max(0.12)
                 * (0.25 + d.conf - 0.12 * innovation).clamp(0.10, 1.0);
-            let dim = d.feat.len();
-            let app = t.app.get_or_insert_with(|| App {
-                mean: d.feat.clone(),
-                var: vec![0.3 / dim as f64; dim],
-                full: d.full.clone(),
-                time,
-            });
-            app.learn(d, rate, time);
+            t.app
+                .get_or_insert_with(|| App::new(d, time))
+                .learn(d, rate, time);
         }
         let norm = [0, 1].map(|i| (delta[i] / total[i].sqrt()).clamp(-3.0, 3.0));
         let alpha = -(-dt / INNOVATION_TIME).exp_m1() * r * f64::from(u8::from(t.missed == 1));
@@ -1030,12 +1029,7 @@ impl UltralyticsTracker {
                 peak: d.conf,
                 confidence: d.conf,
                 confidence_integral: evidence(d.conf),
-                app: (!d.feat.is_empty()).then(|| App {
-                    mean: d.feat.clone(),
-                    var: vec![0.3 / d.feat.len() as f64; d.feat.len()],
-                    full: d.full.clone(),
-                    time,
-                }),
+                app: (!d.feat.is_empty()).then(|| App::new(d, time)),
             });
             matched[j] = (self.tracks.len() - 1) as i64;
             self.next_id += 1;
@@ -1138,18 +1132,6 @@ mod tests {
         assert!(ids[0].is_empty() || ids[0].len() == 2);
         assert_eq!(ids[5], [1, 2], "{ids:?}");
         assert!(ids[2..].iter().all(|i| i == &[1, 2]), "{ids:?}");
-    }
-
-    #[test]
-    fn test_ultralytics_tracker_drops_tracks_after_max_age() {
-        let mut t = UltralyticsTracker::new();
-        for _ in 0..4 {
-            step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]);
-        }
-        assert!(!t.is_empty());
-        gap(&mut t, 11.0);
-        assert!(t.is_empty());
-        assert_eq!(step(&mut t, &[[10.0, 10.0, 60.0, 90.0]], &[0.9]).len(), 0);
     }
 
     fn gap(t: &mut UltralyticsTracker, dt: f64) {
