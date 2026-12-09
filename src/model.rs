@@ -335,19 +335,39 @@ impl YOLOModel {
             }
         };
 
-        // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3. The
-        // metadata sits at the end of an ONNX file, so only its last MiB is searched.
+        // The decoder head picks the TensorRT handling below. The metadata sits at the end of an
+        // ONNX file, so only its last MiB is searched.
         #[cfg(feature = "tensorrt")]
-        let rtdetr = config.quantize == Some(Quantization::Fp16)
-            && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
-            && std::fs::File::open(path).is_ok_and(|mut file| {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut tail = Vec::new();
-                file.seek(SeekFrom::End(0))
-                    .and_then(|len| file.seek(SeekFrom::Start(len.saturating_sub(1 << 20))))
-                    .and_then(|_| file.read_to_end(&mut tail))
-                    .is_ok_and(|_| tail.windows(13).any(|w| w == b"RTDETRDecoder"))
-            });
+        let tail = if matches!(config.device, None | Some(crate::Device::TensorRt(_))) {
+            std::fs::File::open(path)
+                .and_then(|mut file| {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let len = file.seek(SeekFrom::End(0))?;
+                    file.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
+                    let mut tail = Vec::new();
+                    file.read_to_end(&mut tail)?;
+                    Ok(tail)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        #[cfg(feature = "tensorrt")]
+        let has_head = |head: &[u8]| tail.windows(head.len()).any(|w| w == head);
+        // TensorRT 10.13+ miscompiles the fused deformable attention of this decoder head at every
+        // precision and optimization level, so its models run on CUDA instead.
+        #[cfg(feature = "tensorrt")]
+        let deformable = has_head(b"DEIMDecoder");
+        #[cfg(feature = "tensorrt")]
+        if deformable {
+            warn!("TensorRT miscompiles this model's decoder head; running on CUDA instead");
+            if let Some(crate::Device::TensorRt(i)) = config.device {
+                config.device = Some(crate::Device::Cuda(i));
+            }
+        }
+        // TensorRT optimization level 5 breaks RT-DETR FP16, so RT-DETR builds at level 3.
+        #[cfg(feature = "tensorrt")]
+        let rtdetr = config.quantize == Some(Quantization::Fp16) && has_head(b"RTDETRDecoder");
 
         // Tried on TensorRT with the GPU preprocess; `graph_capturable` confirms it below. A
         // model found unfit is marked in its engine cache, so later loads skip the attempt.
@@ -356,6 +376,7 @@ impl YOLOModel {
         #[cfg(feature = "cuda-preprocess")]
         let cuda_graph = graph
             && cuda_pre_stream.is_some()
+            && !deformable
             && matches!(config.device, None | Some(crate::Device::TensorRt(_)))
             && !graph_marker.exists();
         #[cfg(all(feature = "tensorrt", not(feature = "cuda-preprocess")))]
@@ -450,17 +471,19 @@ impl YOLOModel {
         } else {
             // Default: Register all available providers in preference order
             #[cfg(feature = "tensorrt")]
-            eps.push((
-                Self::build_tensorrt_ep(
-                    path,
-                    0,
-                    config.quantize,
-                    rtdetr,
-                    cuda_graph,
-                    cuda_pre_stream_ptr,
-                ),
-                "TensorRTExecutionProvider",
-            ));
+            if !deformable {
+                eps.push((
+                    Self::build_tensorrt_ep(
+                        path,
+                        0,
+                        config.quantize,
+                        rtdetr,
+                        cuda_graph,
+                        cuda_pre_stream_ptr,
+                    ),
+                    "TensorRTExecutionProvider",
+                ));
+            }
 
             #[cfg(feature = "cuda")]
             eps.push((
