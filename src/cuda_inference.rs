@@ -29,16 +29,19 @@ use cudarc::driver::{
 };
 use cudarc::nvrtc::compile_ptx_with_opts;
 
+use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
+
 use crate::error::{InferenceError, Result};
 use crate::preprocessing::LetterboxGeometry;
 
 /// CUDA preprocess kernel source (NVRTC-compiled once per `CudaPreprocessor`).
 ///
-/// Reads RGB HWC u8 input, writes RGB CHW f32 in `[0,1]` with letterbox padding.
+/// Reads RGB (`src_ch = 3`) or RGBA (`src_ch = 4`) HWC u8 input, writes RGB CHW f32 in `[0,1]`
+/// with letterbox padding.
 const KERNEL_SRC: &str = r#"
 extern "C" __global__ void preprocess(
     const unsigned char* __restrict__ src,
-    int src_h, int src_w,
+    int src_h, int src_w, int src_ch,
     float* __restrict__ dst,
     int dst_h, int dst_w,
     float scale_x, float scale_y,
@@ -60,40 +63,40 @@ extern "C" __global__ void preprocess(
         // CPU letterbox in preprocessing.rs and cv2's `INTER_LINEAR`. The ratios are
         // per-axis and derived from the *rounded* resized extents, so a uniform
         // 1 / letterbox-scale is not equivalent on the padded axis.
-        float fx = ((float)rx + 0.5f) * scale_x - 0.5f;
-        float fy = ((float)ry + 0.5f) * scale_y - 0.5f;
-        if (fx < 0.f) fx = 0.f;
-        if (fy < 0.f) fy = 0.f;
-        if (fx > (float)(src_w - 1)) fx = (float)(src_w - 1);
-        if (fy > (float)(src_h - 1)) fy = (float)(src_h - 1);
+        float fx = fminf(fmaxf(fmaf((float)rx + 0.5f, scale_x, -0.5f), 0.f), (float)(src_w - 1));
+        float fy = fminf(fmaxf(fmaf((float)ry + 0.5f, scale_y, -0.5f), 0.f), (float)(src_h - 1));
 
         int x0 = (int)fx;
         int y0 = (int)fy;
-        int x1 = x0 + 1; if (x1 > src_w - 1) x1 = src_w - 1;
-        int y1 = y0 + 1; if (y1 > src_h - 1) y1 = src_h - 1;
+        int x1 = min(x0 + 1, src_w - 1);
+        int y1 = min(y0 + 1, src_h - 1);
         float dx = fx - (float)x0;
         float dy = fy - (float)y0;
 
-        const unsigned char* p00 = src + (y0 * src_w + x0) * 3;
-        const unsigned char* p01 = src + (y0 * src_w + x1) * 3;
-        const unsigned char* p10 = src + (y1 * src_w + x0) * 3;
-        const unsigned char* p11 = src + (y1 * src_w + x1) * 3;
-
-        float w00 = (1.f - dx) * (1.f - dy);
-        float w01 =        dx  * (1.f - dy);
-        float w10 = (1.f - dx) *        dy ;
-        float w11 =        dx  *        dy ;
+        int row0 = y0 * src_w;
+        int row1 = y1 * src_w;
+        const unsigned char* p00 = src + (row0 + x0) * src_ch;
+        const unsigned char* p01 = src + (row0 + x1) * src_ch;
+        const unsigned char* p10 = src + (row1 + x0) * src_ch;
+        const unsigned char* p11 = src + (row1 + x1) * src_ch;
 
         float inv255 = 1.0f / 255.0f;
-        r = (w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0]) * inv255;
-        g = (w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1]) * inv255;
-        b = (w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2]) * inv255;
+        float y0w = (1.f - dy) * inv255;
+        float y1w = dy * inv255;
+        float w00 = (1.f - dx) * y0w;
+        float w01 = dx * y0w;
+        float w10 = (1.f - dx) * y1w;
+        float w11 = dx * y1w;
+
+        r = fmaf(w00, __ldg(p00),     fmaf(w01, __ldg(p01),     fmaf(w10, __ldg(p10),     w11 * __ldg(p11))));
+        g = fmaf(w00, __ldg(p00 + 1), fmaf(w01, __ldg(p01 + 1), fmaf(w10, __ldg(p10 + 1), w11 * __ldg(p11 + 1))));
+        b = fmaf(w00, __ldg(p00 + 2), fmaf(w01, __ldg(p01 + 2), fmaf(w10, __ldg(p10 + 2), w11 * __ldg(p11 + 2))));
     }
 
     int hw = dst_h * dst_w;
     int idx = y * dst_w + x;
-    dst[0 * hw + idx] = r;
-    dst[1 * hw + idx] = g;
+    dst[idx] = r;
+    dst[hw + idx] = g;
     dst[2 * hw + idx] = b;
 }
 "#;
@@ -152,10 +155,14 @@ pub(crate) struct CudaPreprocessor {
     /// when frame size changes between calls.
     frame_dev: CudaSlice<u8>,
     frame_dev_capacity: usize,
-    /// Pinned staging copy of the source frame, the same capacity as `frame_dev`, so the
+    /// Pinned staging copy of the source frame(s), the same capacity as `frame_dev`, so the
     /// upload runs as an async DMA the caller overlaps with host work. `None` on an
-    /// integrated GPU (DGX Spark, Jetson), where the pageable copy is already cheaper.
+    /// integrated GPU (DGX Spark, Jetson), where the pageable copy or direct host read is cheaper.
     frame_host: Option<PinnedHostSlice<u8>>,
+    /// Coherent unified-memory GPUs with hardware host page tables (DGX Spark, Grace-Blackwell,
+    /// Jetson Thor) can read host pixel buffers straight from the preprocess kernel with no H2D
+    /// copy at all.
+    direct_host: bool,
     /// Recorded after each staged upload; `frame_host` is rewritten only once it completes.
     uploaded: CudaEvent,
 
@@ -170,6 +177,8 @@ impl CudaPreprocessor {
     /// Phase-2 init: NVRTC-compile the preprocess kernel and reuse the
     /// context+stream from [`CudaStreamHandle::open`].
     pub(crate) fn finalize(handle: CudaStreamHandle, stretch: bool) -> Result<Self> {
+        use cudarc::driver::sys::CUdevice_attribute;
+
         let CudaStreamHandle {
             ctx,
             stream,
@@ -192,8 +201,19 @@ impl CudaPreprocessor {
             InferenceError::ModelLoadError(format!("frame staging: {e:?}"))
         };
         let integrated = ctx
-            .attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_INTEGRATED)
+            .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_INTEGRATED)
             .map_err(load_err)?;
+        let direct_host = integrated != 0
+            && ctx
+                .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS)
+                .unwrap_or(0)
+                != 0
+            && ctx
+                .attribute(
+                    CUdevice_attribute::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES,
+                )
+                .unwrap_or(0)
+                != 0;
         let frame_host = if integrated == 0 {
             Some(unsafe { ctx.alloc_pinned::<u8>(1) }.map_err(load_err)?)
         } else {
@@ -208,6 +228,7 @@ impl CudaPreprocessor {
             frame_dev,
             frame_dev_capacity: 1,
             frame_host,
+            direct_host,
             uploaded,
             stretch,
             device_id,
@@ -221,9 +242,11 @@ impl CudaPreprocessor {
         self.device_id
     }
 
-    /// Whether uploads go through the pinned staging buffer, which only a discrete GPU uses.
-    pub(crate) const fn stages_upload(&self) -> bool {
-        self.frame_host.is_some()
+    /// Wait for every queued operation on the shared preprocess/inference stream to finish.
+    pub(crate) fn synchronize(&self) -> Result<()> {
+        self.stream
+            .synchronize()
+            .map_err(|e| InferenceError::InferenceError(format!("cuda sync: {e:?}")))
     }
 
     /// Initialize the graph's dummy input on the shared inference stream.
@@ -263,25 +286,160 @@ impl CudaPreprocessor {
         self.stream.synchronize().map_err(err)
     }
 
-    /// H2D-copy the source frame, launch the fused preprocess kernel writing
-    /// into the input buffer, and return the letterbox geometry needed by
-    /// post-processing.
+    /// Stage and asynchronously copy `frames` into `frame_dev`, returning its device pointer.
+    fn upload_batch(
+        &mut self,
+        frames: &[(&[u8], (u32, u32), u32)],
+        offsets: &[usize],
+        total_bytes: usize,
+    ) -> Result<u64> {
+        let err =
+            |e: cudarc::driver::DriverError| InferenceError::InferenceError(format!("htod: {e:?}"));
+        if self.frame_host.is_some() {
+            // The previous batch's async DMA may still be reading the staging buffer.
+            self.uploaded.synchronize().map_err(err)?;
+        }
+        if self.frame_dev_capacity < total_bytes {
+            self.frame_dev = self.stream.alloc_zeros::<u8>(total_bytes).map_err(err)?;
+            if let Some(host) = &mut self.frame_host {
+                *host = unsafe { self.stream.context().alloc_pinned::<u8>(total_bytes) }
+                    .map_err(err)?;
+            }
+            self.frame_dev_capacity = total_bytes;
+        }
+        let (dev_ptr, _record) = self.frame_dev.device_ptr(&self.stream);
+        if let Some(host) = &mut self.frame_host {
+            let staging = &mut host.as_mut_slice().map_err(err)?[..total_bytes];
+            if frames.len() > 1 && frames.iter().all(|(p, _, _)| p.len() == frames[0].0.len()) {
+                staging
+                    .par_chunks_mut(frames[0].0.len())
+                    .zip(frames)
+                    .for_each(|(dst_chunk, (src, _, _))| dst_chunk.copy_from_slice(src));
+            } else {
+                for (&(src, _, _), &off) in frames.iter().zip(offsets) {
+                    staging[off..off + src.len()].copy_from_slice(src);
+                }
+            }
+            unsafe {
+                cudarc::driver::result::memcpy_htod_async(dev_ptr, staging, self.stream.cu_stream())
+            }
+            .map_err(err)?;
+            self.uploaded.record(&self.stream).map_err(err)?;
+        } else {
+            for (&(src, _, _), &off) in frames.iter().zip(offsets) {
+                unsafe {
+                    cudarc::driver::result::memcpy_htod_async(
+                        dev_ptr + off as u64,
+                        src,
+                        self.stream.cu_stream(),
+                    )
+                }
+                .map_err(err)?;
+            }
+        }
+        Ok(dev_ptr)
+    }
+
+    /// Upload (or directly reference on coherent unified-memory GPUs) a batch of RGB/RGBA frames
+    /// and launch the fused preprocess kernel for each slot into `input_ptr`, returning every
+    /// frame's letterbox geometry and scale.
     ///
-    /// `dst` is the letterbox target `(height, width)`: the model input for square
-    /// inference, or the stride-aligned rectangle for `rect`.
-    ///
-    /// `input_ptr` is the model's GPU input buffer. `slot` selects which image of the
-    /// batch to write, so a batched caller fills `[N, 3, H, W]` without concatenation.
-    ///
-    /// The output of this call is enqueued on the same stream that the ORT
-    /// session was bound to via [`CudaStreamHandle::raw_stream_ptr`], so the
-    /// subsequent `session.run_binding(...)` sees the writes without an
-    /// explicit synchronize.
+    /// Each entry of `frames` is `(pixels, (src_h, src_w), channels)` with `channels` in `3..=4`.
+    /// On discrete GPUs, the whole batch is staged into pinned memory and uploaded in one async
+    /// DMA so multi-image batches never stall mid-batch on per-slot event syncs.
     ///
     /// # Safety
-    /// `input_ptr` must address at least `(slot + 1) * 3 * dst.0 * dst.1` f32 values
-    /// on this CUDA context until the queued work on the shared stream completes.
-    pub(crate) unsafe fn preprocess(
+    /// - `input_ptr` must address at least `frames.len() * 3 * dst.0 * dst.1` f32 values on this
+    ///   CUDA context until the queued work on the shared stream completes.
+    /// - Every `pixels` slice must remain valid and unmodified until the queued work on the shared
+    ///   stream completes (required when `direct_host` reads host memory straight from the kernel).
+    pub(crate) unsafe fn preprocess_batch(
+        &mut self,
+        frames: &[(&[u8], (u32, u32), u32)],
+        dst: (usize, usize),
+        input_ptr: u64,
+    ) -> Result<Vec<(LetterboxGeometry, (f32, f32))>> {
+        let mut total_bytes = 0usize;
+        let mut offsets = Vec::with_capacity(frames.len());
+        for &(pixels, (src_h, src_w), ch) in frames {
+            if !matches!(ch, 3 | 4) {
+                return Err(InferenceError::InferenceError(format!(
+                    "cuda preprocess expects 3 (RGB) or 4 (RGBA) channels, got {ch}"
+                )));
+            }
+            let needed = (src_h as usize) * (src_w as usize) * (ch as usize);
+            if pixels.len() != needed {
+                return Err(InferenceError::InferenceError(format!(
+                    "frame buffer length {} != src_h * src_w * {ch} = {needed}",
+                    pixels.len()
+                )));
+            }
+            offsets.push(total_bytes);
+            total_bytes += needed;
+        }
+
+        let base_dev_ptr = if self.direct_host {
+            0u64
+        } else {
+            self.upload_batch(frames, &offsets, total_bytes)?
+        };
+
+        let (dst_h, dst_w) = dst;
+        // 32x8 block gives full 32-thread warp coalescing on the 3 contiguous CHW output planes.
+        let block_dim = (32u32, 8u32, 1u32);
+        let launch_cfg = LaunchConfig {
+            grid_dim: (
+                (dst_w as u32).div_ceil(block_dim.0),
+                (dst_h as u32).div_ceil(block_dim.1),
+                1u32,
+            ),
+            block_dim,
+            shared_mem_bytes: 0,
+        };
+        let slot_bytes = 3 * dst_h * dst_w * std::mem::size_of::<f32>();
+
+        let mut geoms = Vec::with_capacity(frames.len());
+        for (slot, (&(src, (src_h, src_w), ch), &off)) in frames.iter().zip(&offsets).enumerate() {
+            let (geom, scale) =
+                LetterboxGeometry::compute(src_w, src_h, (dst_h, dst_w), self.stretch);
+            let (resized_w, resized_h) = (geom.new_w as i32, geom.new_h as i32);
+            let (pad_x, pad_y) = (geom.pad_left as i32, geom.pad_top as i32);
+            let scale_x = src_w as f32 / geom.new_w as f32;
+            let scale_y = src_h as f32 / geom.new_h as f32;
+            let src_ptr = if self.direct_host {
+                src.as_ptr() as u64
+            } else {
+                base_dev_ptr + off as u64
+            };
+            let slot_ptr = input_ptr + (slot * slot_bytes) as u64;
+
+            unsafe {
+                self.stream
+                    .launch_builder(&self.kernel)
+                    .arg(&src_ptr)
+                    .arg(&(src_h as i32))
+                    .arg(&(src_w as i32))
+                    .arg(&(ch as i32))
+                    .arg(&slot_ptr)
+                    .arg(&(dst_h as i32))
+                    .arg(&(dst_w as i32))
+                    .arg(&scale_x)
+                    .arg(&scale_y)
+                    .arg(&resized_w)
+                    .arg(&resized_h)
+                    .arg(&pad_x)
+                    .arg(&pad_y)
+                    .launch(launch_cfg)
+                    .map_err(|e| InferenceError::InferenceError(format!("kernel launch: {e:?}")))?;
+            }
+            geoms.push((geom, scale));
+        }
+
+        Ok(geoms)
+    }
+
+    #[cfg(test)]
+    unsafe fn preprocess(
         &mut self,
         frame_hwc: &[u8],
         src: (u32, u32),
@@ -289,99 +447,16 @@ impl CudaPreprocessor {
         input_ptr: u64,
         slot: usize,
     ) -> Result<(LetterboxGeometry, (f32, f32))> {
-        let (src_h, src_w) = src;
-        let (dst_h, dst_w) = dst;
-        let needed = (src_h as usize) * (src_w as usize) * 3;
-        if frame_hwc.len() != needed {
-            return Err(InferenceError::InferenceError(format!(
-                "frame buffer length {} != src_h * src_w * 3 = {needed}",
-                frame_hwc.len()
-            )));
-        }
-
-        let err =
-            |e: cudarc::driver::DriverError| InferenceError::InferenceError(format!("htod: {e:?}"));
-        // The previous upload may still be reading the staging buffer.
-        self.uploaded.synchronize().map_err(err)?;
-        if self.frame_dev_capacity < needed {
-            self.frame_dev = self.stream.alloc_zeros::<u8>(needed).map_err(err)?;
-            if let Some(host) = &mut self.frame_host {
-                *host = unsafe { self.stream.context().alloc_pinned::<u8>(needed) }.map_err(err)?;
-            }
-            self.frame_dev_capacity = needed;
-        }
-
-        if let Some(host) = &mut self.frame_host {
-            let host = &mut host.as_mut_slice().map_err(err)?[..needed];
-            host.copy_from_slice(frame_hwc);
-            let (frame_ptr, _record) = self.frame_dev.device_ptr(&self.stream);
-            unsafe {
-                cudarc::driver::result::memcpy_htod_async(frame_ptr, host, self.stream.cu_stream())
-            }
-            .map_err(err)?;
-            self.uploaded.record(&self.stream).map_err(err)?;
-        } else {
-            self.stream
-                .memcpy_htod(frame_hwc, &mut self.frame_dev)
-                .map_err(err)?;
-        }
-
-        // Geometry from the shared CPU helper, so the kernel and the CPU path can never
-        // disagree on scale/rounding/padding. `scale` is the `(y, x)` gain post-processing
-        // back-projects with.
-        let (geom, scale) = LetterboxGeometry::compute(src_w, src_h, (dst_h, dst_w), self.stretch);
-        let (resized_w, resized_h) = (geom.new_w as i32, geom.new_h as i32);
-        let (pad_x, pad_y) = (geom.pad_left as i32, geom.pad_top as i32);
-        // Resampling ratios are src-per-dst on each axis, matching the CPU letterbox
-        // (`get_or_compute_x_lut(src_w, new_w)` / `scale_y = src_h / new_h`).
-        let scale_x = src_w as f32 / geom.new_w as f32;
-        let scale_y = src_h as f32 / geom.new_h as f32;
-
-        let block_dim = (16u32, 16u32, 1u32);
-        let grid_dim = (
-            (dst_w as u32).div_ceil(block_dim.0),
-            (dst_h as u32).div_ceil(block_dim.1),
-            1u32,
-        );
-        let launch_cfg = LaunchConfig {
-            grid_dim,
-            block_dim,
-            shared_mem_bytes: 0,
-        };
-
-        // Write into this image's slot of the `[N, 3, H, W]` buffer. The kernel indexes
-        // from its `dst` base, so a sub-view is all the batching it needs.
-        //
-        // Use the target plane as the batch stride so ORT reads contiguous images.
-        let slot_elems = 3 * dst_h * dst_w;
-        let slot_ptr = input_ptr + (slot * slot_elems * std::mem::size_of::<f32>()) as u64;
-
-        unsafe {
-            self.stream
-                .launch_builder(&self.kernel)
-                .arg(&self.frame_dev)
-                .arg(&(src_h as i32))
-                .arg(&(src_w as i32))
-                .arg(&slot_ptr)
-                .arg(&(dst_h as i32))
-                .arg(&(dst_w as i32))
-                .arg(&scale_x)
-                .arg(&scale_y)
-                .arg(&resized_w)
-                .arg(&resized_h)
-                .arg(&pad_x)
-                .arg(&pad_y)
-                .launch(launch_cfg)
-                .map_err(|e| InferenceError::InferenceError(format!("kernel launch: {e:?}")))?;
-        }
-
-        Ok((geom, scale))
+        let slot_bytes = 3 * dst.0 * dst.1 * std::mem::size_of::<f32>();
+        let slot_ptr = input_ptr + (slot * slot_bytes) as u64;
+        let mut geoms = unsafe { self.preprocess_batch(&[(frame_hwc, src, 3)], dst, slot_ptr)? };
+        Ok(geoms.pop().expect("single frame produces one geometry"))
     }
 }
 
 impl Drop for CudaPreprocessor {
     fn drop(&mut self) {
-        // `PinnedHostSlice` frees without waiting for the raw async upload that reads it.
+        // Ensure any in-flight async upload finishes before `PinnedHostSlice` frees.
         let _ = self.uploaded.synchronize();
     }
 }
@@ -479,6 +554,7 @@ mod tests {
         let frame = solid(640, 640, 10, 20, 30);
         let (geom, _) =
             unsafe { pre.preprocess(&frame, (640, 640), (384, 640), ptr, 0) }.expect("preprocess");
+        pre.synchronize().expect("sync");
 
         assert_eq!(geom.pad_top, 0);
         assert!(
@@ -579,6 +655,34 @@ mod tests {
         let large = solid(256, 256, 4, 5, 6);
         unsafe { pre.preprocess(&large, (256, 256), (128, 128), ptr, 0) }
             .expect("large frame after buffer growth");
+        pre.synchronize().expect("sync");
+    }
+
+    #[test]
+    fn preprocess_rgba_matches_rgb() {
+        let dst = 64usize;
+        let (mut pre, input, ptr) = preprocessor(dst, dst);
+        let mut rgba = Vec::with_capacity(dst * dst * 4);
+        for y in 0..dst {
+            for x in 0..dst {
+                rgba.extend_from_slice(&[x as u8, y as u8, (x + y) as u8, 128]);
+            }
+        }
+        unsafe {
+            pre.preprocess_batch(&[(&rgba, (dst as u32, dst as u32), 4)], (dst, dst), ptr)
+                .expect("rgba preprocess");
+        }
+        let got = readback(&pre, &input);
+        let rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        unsafe { pre.preprocess(&rgb, (dst as u32, dst as u32), (dst, dst), ptr, 0) }
+            .expect("rgb preprocess");
+        let want = readback(&pre, &input);
+        assert_eq!(got, want);
     }
 
     #[test]
@@ -602,30 +706,38 @@ mod tests {
             let (ptr, _guard) = input.device_ptr(&pre.stream);
             ptr
         };
-        let mut expected = Vec::with_capacity(sources.len() * n);
-        for (slot, (src_h, src_w)) in sources.into_iter().enumerate() {
-            let mut frame = Vec::with_capacity(src_h * src_w * 3);
-            for y in 0..src_h {
-                for x in 0..src_w {
-                    frame.extend_from_slice(&[
-                        (x % 256) as u8,
-                        (y % 256) as u8,
-                        ((x + y) % 256) as u8,
-                    ]);
+        let frames: Vec<(Vec<u8>, (u32, u32))> = sources
+            .into_iter()
+            .map(|(src_h, src_w)| {
+                let mut frame = Vec::with_capacity(src_h * src_w * 3);
+                for y in 0..src_h {
+                    for x in 0..src_w {
+                        frame.extend_from_slice(&[
+                            (x % 256) as u8,
+                            (y % 256) as u8,
+                            ((x + y) % 256) as u8,
+                        ]);
+                    }
                 }
-            }
+                (frame, (src_h as u32, src_w as u32))
+            })
+            .collect();
+        let views: Vec<(&[u8], (u32, u32), u32)> = frames
+            .iter()
+            .map(|(buf, shape)| (buf.as_slice(), *shape, 3))
+            .collect();
+        // All images share a rect target and occupy separate slots of one batch tensor.
+        unsafe { pre.preprocess_batch(&views, dst, ptr) }.expect("gpu preprocess");
+        let gpu = readback(&pre, &input);
 
-            // All images share a rect target and occupy separate slots of one batch tensor.
-            unsafe { pre.preprocess(&frame, (src_h as u32, src_w as u32), dst, ptr, slot) }
-                .expect("gpu preprocess");
-
+        let mut expected = Vec::with_capacity(sources.len() * n);
+        for (frame, (src_h, src_w)) in frames {
             let img = image::DynamicImage::ImageRgb8(
-                image::RgbImage::from_raw(src_w as u32, src_h as u32, frame).expect("rgb image"),
+                image::RgbImage::from_raw(src_w, src_h, frame).expect("rgb image"),
             );
             let cpu = crate::preprocessing::preprocess_image_with_precision(&img, dst, 32, None);
             expected.extend_from_slice(cpu.tensor.as_slice().expect("contiguous cpu tensor"));
         }
-        let gpu = readback(&pre, &input);
         let max_diff = gpu
             .iter()
             .zip(expected)
