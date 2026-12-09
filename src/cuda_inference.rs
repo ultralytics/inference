@@ -166,7 +166,8 @@ pub(crate) struct CudaPreprocessor {
     /// Recorded after each staged upload; `frame_host` is rewritten only once it completes.
     uploaded: CudaEvent,
 
-    /// Fill the input by stretching each axis instead of letterboxing, for RT-DETR.
+    /// Fill the input by stretching each axis instead of letterboxing, for models that stretch
+    /// their input.
     stretch: bool,
     /// CUDA device the context, stream and buffers live on.
     device_id: usize,
