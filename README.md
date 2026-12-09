@@ -641,7 +641,7 @@ inference/
 │   ├── ocr.rs              # Scene text OCR (YOLO26-Text + PaddleOCR)
 │   ├── openvino.rs         # Native OpenVINO IR runtime (openvino-native feature)
 │   ├── results.rs          # Results, Boxes, Masks, Keypoints, Probs, Obb, SemanticMask, DepthMap
-│   ├── preprocessing.rs    # Image preprocessing (letterbox, stretch for RT-DETR and depth, normalize, SIMD)
+│   ├── preprocessing.rs    # Image preprocessing (letterbox, scale-fill stretch, normalize, SIMD)
 │   ├── postprocessing.rs   # Post-processing for all tasks (NMS/decode for detection, argmax for semantic, resize for depth)
 │   ├── metadata.rs         # ONNX model metadata parsing
 │   ├── source.rs           # Input source handling (images, video, webcam)

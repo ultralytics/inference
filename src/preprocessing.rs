@@ -509,8 +509,8 @@ pub(crate) fn stride_imgsz((h, w): (usize, usize), stride: u32) -> (usize, usize
 
 /// Preprocess `image` for a `task` model at `target`.
 ///
-/// Classification center-crops, a scale-fill head (RT-DETR, depth) stretches to the target,
-/// and every other task letterboxes. Shared by the native and browser pipelines.
+/// Classification center-crops, a model that stretches its input (`scale_fill`) stretches to
+/// the target, and every other model letterboxes. Shared by the native and browser pipelines.
 #[must_use]
 pub fn preprocess_for_task(
     image: &DynamicImage,

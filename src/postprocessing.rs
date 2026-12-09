@@ -891,9 +891,10 @@ fn select_rows<D: ndarray::RemoveAxis>(rows: Array<f32, D>, keep: &[usize]) -> A
 }
 
 /// Combine per-detection mask coefficients with the prototype masks, then crop/resize each
-/// to the original image size with `retina_masks`, tiling or `on_mask`, otherwise to the model
-/// input size like Ultralytics, cropped to `input` (the input-scale boxes and the `(h, w)`
-/// input size). Shared by the standard and end2end segment post-processors.
+/// to the original image size with `retina_masks`, tiling, `on_mask` or a stretched input,
+/// otherwise to the model input size like Ultralytics, cropped to `input` (the input-scale
+/// boxes and the `(h, w)` input size). Shared by the standard and end2end segment
+/// post-processors.
 ///
 /// `protos_data` is the flat `[num_masks, mh, mw]` prototype output; `mask_coeffs` is
 /// `[N, num_masks]` and `boxes_data` `[N, ..]` (both indexed by kept detection). Returns the
@@ -927,7 +928,8 @@ fn build_instance_masks(
     let (oh, ow) = preprocess.orig_shape;
     // Original size masks with `retina_masks`, tiling or streaming, otherwise input size ones
     // cropped to the input-scale boxes. A stretched input has no letterbox padding to crop, so
-    // like Ultralytics its masks come from the whole grid at the original size.
+    // like the Ultralytics `retina_masks=False` path its masks come from the whole grid at the
+    // original size.
     let native =
         config.retina_masks || config.tile.is_some() || on_mask.is_some() || preprocess.stretched;
     let (crop_boxes, (h, w), geometry) = if native {

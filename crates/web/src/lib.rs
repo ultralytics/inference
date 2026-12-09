@@ -244,8 +244,8 @@ fn build_tflite_metadata(model_bytes: &[u8]) -> Result<ModelMetadata, JsError> {
 }
 
 /// Build the original RGB image (HWC u8, for postprocess coordinate scaling) and
-/// the NCHW f32 input tensor. Classification center-crops, RT-DETR and depth scale-fill,
-/// every other task letterboxes. Shared by the ONNX and LiteRT paths.
+/// the NCHW f32 input tensor. Classification center-crops, models that stretch their input
+/// scale-fill, every other model letterboxes. Shared by the ONNX and LiteRT paths.
 fn preprocess_image(
     dynimg: image::DynamicImage,
     imgsz: (usize, usize),

@@ -144,8 +144,8 @@ pub struct InferenceConfig {
     /// Whether to save individual frames instead of a video file when input is video.
     /// Defaults to `false` (save as video).
     pub save_frames: bool,
-    /// Whether to use minimal padding (rectangular inference). Defaults to `true`. RT-DETR and depth
-    /// models stretch to a square input instead, so they ignore it.
+    /// Whether to use minimal padding (rectangular inference). Defaults to `true`. Models that
+    /// stretch their input to a square instead ignore it.
     pub rect: bool,
     /// Tile size in pixels for overlapping-window inference on large images, like the Ultralytics `tile`
     /// argument. `Some(0)` tiles at the inference size. Defaults to `None` (no tiling).

@@ -1643,8 +1643,8 @@ impl YOLOModel {
     }
 
     /// Whether rectangular inference applies: requested in the config and supported by
-    /// the model. Fixed-shape models must letterbox to their own input size, and RT-DETR and
-    /// depth scale-fill their square input, so neither leaves a rectangle to trim.
+    /// the model. Fixed-shape models must letterbox to their own input size, and models that
+    /// stretch their input fill a square one, so neither leaves a rectangle to trim.
     fn rect_enabled(&self) -> bool {
         self.config.rect
             && self.is_dynamic
@@ -1943,8 +1943,8 @@ impl YOLOModel {
         };
         let inference_time = start_inference.elapsed().as_secs_f64() * 1000.0 / n_images_f;
 
-        // Postprocess reads only orig_shape, scale and padding: the input tensor never left
-        // the device, so it stays empty.
+        // Postprocess reads only orig_shape, scale, padding and stretched: the input tensor
+        // never left the device, so it stays empty.
         let preprocessed: Vec<_> = frames
             .iter()
             .zip(&geoms)

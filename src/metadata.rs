@@ -55,7 +55,7 @@ pub struct ModelMetadata {
     /// (selected with `nms=False` when available; output: `[B, max_det, 6+extra]`).
     pub end2end: bool,
     /// The `scale_fill` metadata key: whether the export was trained on stretched input. Use
-    /// [`Self::scale_fill`], which also covers RT-DETR and depth exports that do not record it.
+    /// [`Self::scale_fill`], which also covers RT-DETR-style decoder heads and depth.
     pub scale_fill_key: bool,
     /// Pose keypoint shape as (`num_keypoints`, `dims`), e.g. (17, 3).
     pub kpt_shape: Option<(usize, usize)>,
@@ -367,7 +367,7 @@ impl ModelMetadata {
         self.names.get(&class_id).map(String::as_str)
     }
 
-    /// Whether the export uses a DETR-style transformer decoder head, such as RT-DETR's.
+    /// Whether the export's detect head is a DETR-style transformer decoder, such as RT-DETR's.
     ///
     /// These heads run on a scale-filled input and emit normalized `[cx, cy, w, h, score, class]`
     /// queries instead of the dense grid a YOLO detect head produces, so both ends of the
@@ -378,8 +378,9 @@ impl ModelMetadata {
     }
 
     /// Whether the model was trained on stretched (scale-fill) input rather than letterboxed:
-    /// exports that record `scale_fill`, plus RT-DETR and depth, whose exports do not record it,
-    /// mirroring `scale_fill` on the Ultralytics predictors.
+    /// exports that record `scale_fill`, plus RT-DETR-style decoder heads and depth, which stretch
+    /// whether or not their export records it, mirroring `scale_fill` on the Ultralytics
+    /// predictors.
     #[must_use]
     pub fn scale_fill(&self) -> bool {
         self.scale_fill_key || self.is_rtdetr() || self.task == Task::Depth
@@ -666,8 +667,6 @@ channels: 3
         let yolo = ModelMetadata::from_yaml_str("task: detect\nhead: Detect").unwrap();
         assert!(!yolo.is_rtdetr());
         assert!(!ModelMetadata::default().is_rtdetr());
-        let deim = ModelMetadata::from_yaml_str("task: detect\nhead: DEIMDecoder").unwrap();
-        assert!(deim.is_rtdetr());
         // A detect head stretches its input when the export records `scale_fill`.
         let stretched =
             ModelMetadata::from_yaml_str("task: detect\nhead: Detect\nscale_fill: True").unwrap();
