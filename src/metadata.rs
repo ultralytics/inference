@@ -54,9 +54,9 @@ pub struct ModelMetadata {
     /// Whether the graph uses the NMS-free one-to-one head, from the `end2end` metadata key
     /// (selected with `nms=False` when available; output: `[B, max_det, 6+extra]`).
     pub end2end: bool,
-    /// Whether the export was trained on stretched (scale-fill) input, from the `scale_fill`
-    /// metadata key.
-    pub scale_fill: bool,
+    /// The `scale_fill` metadata key: whether the export was trained on stretched input. Use
+    /// [`Self::scale_fill`], which also covers RT-DETR and depth exports that do not record it.
+    pub scale_fill_key: bool,
     /// Pose keypoint shape as (`num_keypoints`, `dims`), e.g. (17, 3).
     pub kpt_shape: Option<(usize, usize)>,
 }
@@ -118,7 +118,7 @@ impl ModelMetadata {
                     "end2end" => {
                         metadata.end2end = value == "true" || value == "True";
                     }
-                    "scale_fill" => metadata.scale_fill = Self::parse_bool(value),
+                    "scale_fill" => metadata.scale_fill_key = Self::parse_bool(value),
                     "args" => {
                         if !quantize_set
                             && let Some(value) = Self::parse_args_value(value, "quantize")
@@ -382,7 +382,7 @@ impl ModelMetadata {
     /// mirroring `scale_fill` on the Ultralytics predictors.
     #[must_use]
     pub fn scale_fill(&self) -> bool {
-        self.scale_fill || self.is_rtdetr() || self.task == Task::Depth
+        self.scale_fill_key || self.is_rtdetr() || self.task == Task::Depth
     }
 
     /// Input size recorded by the export, or the task default when it records none
@@ -435,7 +435,7 @@ impl Default for ModelMetadata {
             names: Arc::new(HashMap::new()),
             colors: Arc::default(),
             end2end: false,
-            scale_fill: false,
+            scale_fill_key: false,
             kpt_shape: None,
         }
     }
