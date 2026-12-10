@@ -401,24 +401,20 @@ impl YOLOModel {
             InferenceError::ModelLoadError(format!("Failed to create session builder: {e}"))
         })?;
 
-        // Collect execution providers based on features and device config, as
-        // `(provider, name)` pairs in preference order.
-        #[allow(unused_mut)]
-        let mut eps: Vec<(ort::ep::ExecutionProviderDispatch, &str)> = Vec::new();
-
-        if let Some(device) = &config.device {
-            // User requested specific device
+        // Build `(provider, name)` for a single device, or `None` when it runs on the plain CPU EP
+        // (or is skipped on this model).
+        let build_ep = |device: &crate::Device| -> Result<Option<(ort::ep::ExecutionProviderDispatch, &'static str)>> {
             match device {
                 // OpenVINO runs on the CPU when built in, and falls back to the plain CPU below.
                 #[cfg(feature = "openvino")]
-                crate::Device::Cpu => eps.push((
-                    Self::build_openvino_ep(path, "CPU"),
+                crate::Device::Cpu | crate::Device::Xpu(_) | crate::Device::Npu => Ok(Some((
+                    Self::build_openvino_ep(path, &device.openvino_name().unwrap_or_default()),
                     "OpenVINOExecutionProvider",
-                )),
+                ))),
                 #[cfg(not(feature = "openvino"))]
-                crate::Device::Cpu => {}
+                crate::Device::Cpu => Ok(None),
                 #[cfg(feature = "cuda")]
-                crate::Device::Cuda(i) => eps.push((
+                crate::Device::Cuda(i) => Ok(Some((
                     Self::build_cuda_ep(
                         *i as i32,
                         cuda_ep_graph,
@@ -426,7 +422,7 @@ impl YOLOModel {
                         config.cuda_memory_limit,
                     ),
                     "CUDAExecutionProvider",
-                )),
+                ))),
                 #[cfg(feature = "coreml")]
                 crate::Device::CoreMl => {
                     if !matches!(Self::macos_version(), Some((major, _)) if major >= 11) {
@@ -434,10 +430,15 @@ impl YOLOModel {
                             "CoreML requires macOS 11+; use --device cpu.".to_string(),
                         ));
                     }
-                    eps.push((Self::build_coreml_ep(path), "CoreMLExecutionProvider"));
+                    Ok(Some((
+                        Self::build_coreml_ep(path),
+                        "CoreMLExecutionProvider",
+                    )))
                 }
                 #[cfg(feature = "tensorrt")]
-                crate::Device::TensorRt(i) => eps.push((
+                crate::Device::TensorRt(_) if deformable => Ok(None),
+                #[cfg(feature = "tensorrt")]
+                crate::Device::TensorRt(i) => Ok(Some((
                     Self::build_tensorrt_ep(
                         path,
                         *i as i32,
@@ -447,104 +448,59 @@ impl YOLOModel {
                         cuda_pre_stream_ptr,
                     ),
                     "TensorRTExecutionProvider",
-                )),
+                ))),
                 #[cfg(feature = "rocm")]
-                crate::Device::Rocm(i) => eps.push((
+                crate::Device::Rocm(i) => Ok(Some((
                     ort::ep::ROCm::default().with_device_id(*i as i32).build(),
                     "ROCmExecutionProvider",
-                )),
+                ))),
                 #[cfg(feature = "migraphx")]
-                crate::Device::MiGraphX(i) => eps.push((
+                crate::Device::MiGraphX(i) => Ok(Some((
                     ort::ep::MIGraphX::default()
                         .with_device_id(*i as i32)
                         .build(),
                     "MIGraphXExecutionProvider",
-                )),
+                ))),
                 #[cfg(feature = "directml")]
-                crate::Device::DirectMl(i) => eps.push((
+                crate::Device::DirectMl(i) => Ok(Some((
                     ort::ep::DirectML::default()
                         .with_device_id(*i as i32)
                         .build(),
                     "DirectMLExecutionProvider",
-                )),
-                #[cfg(feature = "openvino")]
-                crate::Device::Xpu(_) | crate::Device::Npu => eps.push((
-                    Self::build_openvino_ep(path, &device.openvino_name().unwrap_or_default()),
-                    "OpenVINOExecutionProvider",
-                )),
+                ))),
                 #[cfg(feature = "xnnpack")]
-                crate::Device::Xnnpack => eps.push((
+                crate::Device::Xnnpack => Ok(Some((
                     ort::ep::XNNPACK::default().build(),
                     "XNNPACKExecutionProvider",
-                )),
+                ))),
                 // A device whose feature this build lacks must not run on the CPU instead.
                 #[allow(unreachable_patterns)]
-                _ => {
-                    return Err(InferenceError::ModelLoadError(format!(
-                        "Device '{device}' is not supported by this build; enable its feature or use --device cpu."
-                    )));
-                }
+                _ => Err(InferenceError::ModelLoadError(format!(
+                    "Device '{device}' is not supported by this build; enable its feature or use --device cpu."
+                ))),
             }
+        };
+
+        // Collect execution providers based on features and device config, as
+        // `(provider, name)` pairs in preference order.
+        let eps: Vec<_> = if let Some(device) = &config.device {
+            build_ep(device)?.into_iter().collect()
         } else {
-            // Default: Register all available providers in preference order
-            #[cfg(feature = "tensorrt")]
-            if !deformable {
-                eps.push((
-                    Self::build_tensorrt_ep(
-                        path,
-                        0,
-                        config.quantize,
-                        rtdetr,
-                        trt_graph,
-                        cuda_pre_stream_ptr,
-                    ),
-                    "TensorRTExecutionProvider",
-                ));
-            }
-
-            #[cfg(feature = "cuda")]
-            eps.push((
-                Self::build_cuda_ep(
-                    0,
-                    cuda_ep_graph,
-                    cuda_pre_stream_ptr,
-                    config.cuda_memory_limit,
-                ),
-                "CUDAExecutionProvider",
-            ));
-
-            #[cfg(feature = "coreml")]
-            if matches!(Self::macos_version(), Some((major, _)) if major >= 11) {
-                eps.push((Self::build_coreml_ep(path), "CoreMLExecutionProvider"));
-            }
-
-            #[cfg(feature = "rocm")]
-            eps.push((ort::ep::ROCm::default().build(), "ROCmExecutionProvider"));
-
-            #[cfg(feature = "migraphx")]
-            eps.push((
-                ort::ep::MIGraphX::default().build(),
-                "MIGraphXExecutionProvider",
-            ));
-
-            #[cfg(feature = "directml")]
-            eps.push((
-                ort::ep::DirectML::default().build(),
-                "DirectMLExecutionProvider",
-            ));
-
-            #[cfg(feature = "openvino")]
-            eps.push((
-                Self::build_openvino_ep(path, "CPU"),
-                "OpenVINOExecutionProvider",
-            ));
-
-            #[cfg(feature = "xnnpack")]
-            eps.push((
-                ort::ep::XNNPACK::default().build(),
-                "XNNPACKExecutionProvider",
-            ));
-        }
+            // Default: register all available providers in preference order.
+            [
+                crate::Device::TensorRt(0),
+                crate::Device::Cuda(0),
+                crate::Device::CoreMl,
+                crate::Device::Rocm(0),
+                crate::Device::MiGraphX(0),
+                crate::Device::DirectMl(0),
+                crate::Device::Cpu,
+                crate::Device::Xnnpack,
+            ]
+            .iter()
+            .filter_map(|d| build_ep(d).ok().flatten())
+            .collect()
+        };
 
         // Each provider registers on its own, so the session is named after the first one
         // that actually registered (CPU when none did). A requested device other than the CPU

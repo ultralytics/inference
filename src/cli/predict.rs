@@ -13,8 +13,6 @@ use crate::io::find_next_run_dir;
 
 #[cfg(feature = "visualize")]
 use crate::visualizer::Viewer;
-#[cfg(feature = "visualize")]
-use image::GenericImageView;
 
 use crate::{DISPLAY_NAME, InferenceConfig, Quantization, Results, VERSION, YOLOModel};
 
@@ -371,12 +369,12 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                                     "Semantic class IDs exceed 255 (max={max_id}); saving 16-bit PNG: {}",
                                     out_path.display()
                                 );
-                                image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(
-                                    w,
-                                    h,
-                                    sm.data.iter().copied().collect(),
-                                )
-                                .map(|img| img.save(&out_path))
+                                let pixels = sm.data.as_slice().map_or_else(
+                                    || std::borrow::Cow::Owned(sm.data.iter().copied().collect()),
+                                    std::borrow::Cow::Borrowed,
+                                );
+                                image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, pixels)
+                                    .map(|img| img.save(&out_path))
                             } else {
                                 image::GrayImage::from_raw(
                                     w,
@@ -408,9 +406,8 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
 
                         #[cfg(feature = "visualize")]
                         if show {
-                            let (orig_w, orig_h) = img.dimensions();
-                            let view_width = orig_w as usize;
-                            let view_height = orig_h as usize;
+                            let view_width = img.width() as usize;
+                            let view_height = img.height() as usize;
 
                             if let Some(ref v) = viewer
                                 && (v.width != view_width || v.height != view_height)
@@ -777,7 +774,7 @@ mod tests {
             rect: InferenceConfig::DEFAULT_RECT,
             tile: None,
             tile_overlap: InferenceConfig::DEFAULT_TILE_OVERLAP,
-            retina_masks: InferenceConfig::default().retina_masks,
+            retina_masks: InferenceConfig::DEFAULT_RETINA_MASKS,
             ocr: None,
             batch: 1,
             quantize: InferenceConfig::DEFAULT_QUANTIZE,
