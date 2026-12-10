@@ -142,6 +142,105 @@ fn score_order<T>(boxes: &[(T, f32, usize)]) -> Vec<usize> {
     indices
 }
 
+/// SIMD-accelerated per-class NMS over axis-aligned boxes already ordered best-first.
+///
+/// Returns indices into the input order, at most `max_det` of them.
+#[must_use]
+pub(crate) fn nms_sorted_per_class(
+    boxes: impl ExactSizeIterator<Item = ([f32; 4], usize)>,
+    iou_threshold: f32,
+    max_det: usize,
+) -> Vec<usize> {
+    let n = boxes.len();
+    if n == 0 || max_det == 0 {
+        return Vec::new();
+    }
+
+    let mut x1 = Vec::with_capacity(n);
+    let mut y1 = Vec::with_capacity(n);
+    let mut x2 = Vec::with_capacity(n);
+    let mut y2 = Vec::with_capacity(n);
+    let mut areas = Vec::with_capacity(n);
+    let mut classes = Vec::with_capacity(n);
+
+    for (bbox, class) in boxes {
+        x1.push(bbox[0]);
+        y1.push(bbox[1]);
+        x2.push(bbox[2]);
+        y2.push(bbox[3]);
+        areas.push((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]));
+        classes.push(class);
+    }
+
+    let mut suppressed = vec![false; n];
+    let mut keep = Vec::with_capacity(n.min(max_det));
+    let iou_v = f32x8::splat(iou_threshold);
+
+    for i in 0..n {
+        if suppressed[i] {
+            continue;
+        }
+        keep.push(i);
+        if keep.len() >= max_det {
+            break;
+        }
+
+        let ax1 = f32x8::splat(x1[i]);
+        let ay1 = f32x8::splat(y1[i]);
+        let ax2 = f32x8::splat(x2[i]);
+        let ay2 = f32x8::splat(y2[i]);
+        let aa = f32x8::splat(areas[i]);
+        let ac = classes[i];
+
+        let mut j = i + 1;
+        while j < n {
+            if n - j >= 8 {
+                if (0..8).any(|k| classes[j + k] == ac && !suppressed[j + k]) {
+                    let bx1 = f32x8::new(x1[j..j + 8].try_into().expect("chunk of 8"));
+                    let by1 = f32x8::new(y1[j..j + 8].try_into().expect("chunk of 8"));
+                    let bx2 = f32x8::new(x2[j..j + 8].try_into().expect("chunk of 8"));
+                    let by2 = f32x8::new(y2[j..j + 8].try_into().expect("chunk of 8"));
+                    let ba = f32x8::new(areas[j..j + 8].try_into().expect("chunk of 8"));
+
+                    let ix1 = ax1.max(bx1);
+                    let iy1 = ay1.max(by1);
+                    let ix2 = ax2.min(bx2);
+                    let iy2 = ay2.min(by2);
+
+                    let iw = (ix2 - ix1).max(f32x8::ZERO);
+                    let ih = (iy2 - iy1).max(f32x8::ZERO);
+                    let ia = iw * ih;
+                    let union = aa + ba - ia;
+
+                    let mut mask =
+                        (union.simd_gt(f32x8::ZERO) & (ia / union).simd_gt(iou_v)).to_bitmask();
+                    while mask != 0 {
+                        let k = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if classes[j + k] == ac {
+                            suppressed[j + k] = true;
+                        }
+                    }
+                }
+                j += 8;
+            } else {
+                let a = [x1[i], y1[i], x2[i], y2[i]];
+                for k in j..n {
+                    if !suppressed[k]
+                        && classes[k] == ac
+                        && calculate_iou(&a, &[x1[k], y1[k], x2[k], y2[k]]) > iou_threshold
+                    {
+                        suppressed[k] = true;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    keep
+}
+
 /// Per-class Non-Maximum Suppression (NMS) for filtering overlapping detections
 ///
 /// Only suppresses boxes within the same class, matching Ultralytics behavior.
@@ -168,26 +267,14 @@ pub fn nms_per_class(
         return vec![];
     }
     let indices = score_order(boxes);
-    let mut keep = vec![];
-    let mut suppressed = vec![false; boxes.len()];
-    for (pos, &i) in indices.iter().enumerate() {
-        if suppressed[i] {
-            continue;
-        }
-        keep.push(i);
-        if keep.len() >= max_det {
-            break;
-        }
-        for &j in &indices[pos + 1..] {
-            if !suppressed[j]
-                && boxes[j].2 == boxes[i].2
-                && calculate_iou(&boxes[i].0, &boxes[j].0) > iou_threshold
-            {
-                suppressed[j] = true;
-            }
-        }
-    }
-    keep
+    nms_sorted_per_class(
+        indices.iter().map(|&i| (boxes[i].0, boxes[i].2)),
+        iou_threshold,
+        max_det,
+    )
+    .into_iter()
+    .map(|pos| indices[pos])
+    .collect()
 }
 
 /// Rotated Per-class Non-Maximum Suppression (NMS) using `ProbIoU`

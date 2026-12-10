@@ -123,7 +123,7 @@ pub struct PredictArgs {
     pub tile_overlap: f32,
 
     /// Build segmentation masks at the original image size
-    #[arg(long, default_value_t = InferenceConfig::default().retina_masks, num_args = 0..=1, default_missing_value = "true", action = clap::ArgAction::Set)]
+    #[arg(long, default_value_t = InferenceConfig::DEFAULT_RETINA_MASKS, num_args = 0..=1, default_missing_value = "true", action = clap::ArgAction::Set)]
     pub retina_masks: bool,
 
     /// Read the text in each box, oriented box or mask with this `PaddleOCR` recognizer (bare `--ocr`
@@ -223,9 +223,7 @@ pub struct TrackArgs {
 /// Returns a `String` error message if any segment of the string cannot be parsed as a `usize`.
 pub fn parse_classes(s: &str) -> Result<Vec<usize>, String> {
     // Remove brackets, parentheses, and quotes
-    let cleaned = s
-        .trim()
-        .trim_matches(|c| c == '[' || c == ']' || c == '(' || c == ')' || c == '"' || c == '\'');
+    let cleaned = s.trim().trim_matches(['[', ']', '(', ')', '"', '\'']);
 
     if cleaned.is_empty() {
         return Ok(Vec::new());
@@ -234,9 +232,10 @@ pub fn parse_classes(s: &str) -> Result<Vec<usize>, String> {
     cleaned
         .split(',')
         .map(|part| {
-            part.trim()
+            let trimmed = part.trim();
+            trimmed
                 .parse::<usize>()
-                .map_err(|e| format!("Invalid class ID '{}': {}", part.trim(), e))
+                .map_err(|e| format!("Invalid class ID '{trimmed}': {e}"))
         })
         .collect()
 }

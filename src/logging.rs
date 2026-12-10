@@ -28,19 +28,19 @@ macro_rules! info {
 /// Macro for warning messages.
 #[macro_export]
 macro_rules! warn {
-    ($($arg:tt)*) => {
+    ($($arg:tt)*) => {{
         use colored::Colorize;
         eprintln!("{} {}", "WARNING ⚠️ ".yellow().bold(), format!($($arg)*));
-    }
+    }};
 }
 
 /// Macro for error messages.
 #[macro_export]
 macro_rules! error {
-    ($($arg:tt)*) => {
+    ($($arg:tt)*) => {{
         use colored::Colorize;
         eprintln!("{} {}", "ERROR 💥".red().bold(), format!($($arg)*));
-    }
+    }};
 }
 
 /// Macro for verbose messages.
