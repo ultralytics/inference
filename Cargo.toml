@@ -9,7 +9,7 @@ default-members = ["."]
 
 [package]
 name = "ultralytics-inference"
-version = "0.0.67"
+version = "0.0.68"
 edition = "2024"
 rust-version = "1.92"
 authors = [
@@ -75,12 +75,25 @@ name = "config"
 name = "tasks"
 
 [[example]]
+name = "ocr"
+
+[[example]]
+name = "batch"
+
+[[example]]
+name = "tile"
+
+[[example]]
 name = "annotate"
 required-features = ["annotate"]
 
 [[example]]
 name = "track"
 required-features = ["track", "video"]
+
+[[example]]
+name = "video"
+required-features = ["annotate", "video"]
 
 [dependencies]
 # Core - Image loading and processing. The default formats minus `avif`, which only

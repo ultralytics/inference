@@ -10,7 +10,7 @@ use ndarray::{ArrayView1, ArrayView2, CowArray, Ix2, s};
 use serde::Serialize;
 
 use ultralytics_inference::Task;
-use ultralytics_inference::results::{Results, SemanticMask};
+use ultralytics_inference::results::{DepthMap, Results, SemanticMask};
 use ultralytics_inference::visualizer::color::{Color, Colormap, DepthViz};
 
 /// One detected box, mirroring `Boxes` in the Ultralytics API (pixel `xyxy`).
@@ -189,15 +189,23 @@ impl JsResults {
                 .collect()
         });
 
-        let probs = r.probs.as_ref().map(|p| JsProbs {
-            top1: p.top1(),
-            top5: p.top5(),
-            top1conf: p.top1conf(),
-            top5conf: p.top5conf(),
-            name: name(p.top1()),
-            top5names: p.top5().into_iter().map(name).collect(),
-            color: hex(p.top1()),
+        let probs = r.probs.as_ref().map(|p| {
+            let top1 = p.top1();
+            let top5 = p.top5();
+            let top5conf = top5.iter().map(|&i| p.data[i]).collect();
+            let top5names = top5.iter().map(|&i| name(i)).collect();
+            JsProbs {
+                top1,
+                top5,
+                top1conf: p.data[top1],
+                top5conf,
+                name: name(top1),
+                top5names,
+                color: hex(top1),
+            }
         });
+
+        let depth_range = r.depth.as_ref().and_then(DepthMap::range);
 
         Self {
             task: task.as_str().to_owned(),
@@ -219,11 +227,8 @@ impl JsResults {
                 }
                 bytes
             }),
-            depth: build_depth_overlay(r, colormap, viz),
-            depth_range: r
-                .depth
-                .as_ref()
-                .and_then(|d| Some([d.min_depth()?, d.max_depth()?])),
+            depth: build_depth_overlay(r, colormap, viz, depth_range),
+            depth_range: depth_range.map(|(lo, hi)| [lo, hi]),
             speed: JsSpeed {
                 preprocess: r.speed.preprocess.unwrap_or(0.0),
                 inference: r.speed.inference.unwrap_or(0.0),
@@ -231,12 +236,6 @@ impl JsResults {
             },
         }
     }
-}
-
-/// Write one colored RGBA pixel at `(x, y)` into a `width`-wide buffer.
-fn put(buf: &mut [u8], w: usize, x: usize, y: usize, c: Color, a: u8) {
-    let i = (y * w + x) * 4;
-    buf[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, a]);
 }
 
 /// The part of one instance mask inside its box, borrowed while drawing it straight away and
@@ -286,9 +285,15 @@ impl<'a> InstanceMask<'a> {
         if overlay.is_empty() {
             overlay.resize(h * w * 4, 0);
         }
-        for ((y, x), &v) in self.inside.indexed_iter() {
-            if v > 0.5 {
-                put(overlay, w, x0 + x, y0 + y, self.color, 128);
+        let rgba = [self.color.0, self.color.1, self.color.2, 128];
+        let bw = self.inside.ncols();
+        let (pixels, _) = overlay.as_chunks_mut::<4>();
+        for (y, row) in self.inside.rows().into_iter().enumerate() {
+            let dst = &mut pixels[(y0 + y) * w + x0..][..bw];
+            for (px, &v) in dst.iter_mut().zip(row) {
+                if v > 0.5 {
+                    *px = rgba;
+                }
             }
         }
     }
@@ -327,7 +332,12 @@ fn build_semantic_overlay(r: &Results) -> Vec<u8> {
 /// Fully opaque (`alpha = 255`): the blend opacity is applied by the consumer at draw
 /// time (`annotate` composites at `0.6` to match native, the demo exposes a slider), so
 /// this stays the raw colorized map and can be shown at full opacity.
-fn build_depth_overlay(r: &Results, colormap: Colormap, viz: DepthViz) -> Vec<u8> {
+fn build_depth_overlay(
+    r: &Results,
+    colormap: Colormap,
+    viz: DepthViz,
+    range: Option<(f32, f32)>,
+) -> Vec<u8> {
     let Some(depth) = &r.depth else {
         return Vec::new();
     };
@@ -335,11 +345,5 @@ fn build_depth_overlay(r: &Results, colormap: Colormap, viz: DepthViz) -> Vec<u8
     if depth.data.dim() != (h, w) {
         return Vec::new();
     }
-    let mut buf = vec![0u8; w * h * 4];
-    // `buf` is exactly `w * h` RGBA pixels, so the trailing partial chunk is always empty.
-    let (pixels, _) = buf.as_chunks_mut::<4>();
-    for (px, rgb) in pixels.iter_mut().zip(depth.colorize(colormap, viz)) {
-        *px = [rgb[0], rgb[1], rgb[2], 255];
-    }
-    buf
+    depth.colorize_rgba_with_range(colormap, viz, range)
 }

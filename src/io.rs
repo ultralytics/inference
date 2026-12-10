@@ -11,9 +11,6 @@ use std::sync::mpsc::SyncSender;
 use std::thread::JoinHandle;
 
 #[cfg(feature = "video")]
-use std::borrow::Cow;
-
-#[cfg(feature = "video")]
 use std::sync::Once;
 
 #[cfg(feature = "video")]
@@ -285,9 +282,7 @@ impl VideoWriter {
     /// Returns an error if encoding fails or frame dimensions don't match.
     pub fn write_frame(&mut self, frame: &image::DynamicImage) -> Result<()> {
         // Annotated frames are already RGB8, so borrow them rather than converting.
-        let img_buffer = frame
-            .as_rgb8()
-            .map_or_else(|| Cow::Owned(frame.to_rgb8()), Cow::Borrowed);
+        let img_buffer = crate::preprocessing::as_rgb8(frame);
         let width = img_buffer.width() as usize;
         let height = img_buffer.height() as usize;
 

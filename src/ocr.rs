@@ -30,7 +30,7 @@ use ort::value::TensorRef;
 
 use crate::error::{InferenceError, Result};
 use crate::model::YOLOModel;
-use crate::preprocessing::{LetterboxGeometry, fused_zerocopy_preprocess};
+use crate::preprocessing::{LetterboxGeometry, as_rgb8, fused_zerocopy_preprocess};
 use crate::results::Results;
 
 /// `PaddleOCR` PP-OCRv6 recognizer, with its character dictionary in the ONNX metadata.
@@ -166,7 +166,7 @@ impl TextRecognizer {
     ///
     /// Returns an error if recognition fails.
     pub fn read(&mut self, image: &DynamicImage, result: &Results) -> Result<Vec<Text>> {
-        let rgb = image.to_rgb8();
+        let rgb = as_rgb8(image);
         let (mut texts, mut pending, mut crops) = (Vec::new(), Vec::new(), Vec::new());
         for (i, (polygon, corners, detection_confidence, oriented)) in
             detections(result).into_iter().enumerate()
@@ -305,7 +305,7 @@ fn tensor(
         };
         let (cw, ch) = crop.dimensions();
         let size = (height as usize, w as usize);
-        let t = fused_zerocopy_preprocess(crop.as_raw(), cw, ch, size, &geom);
+        let t = fused_zerocopy_preprocess::<3>(crop.as_raw(), cw, ch, size, &geom);
         for c in 0..3 {
             let src = t.slice(s![0, if bgr { 2 - c } else { c }, .., ..]);
             batch

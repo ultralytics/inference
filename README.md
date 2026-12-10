@@ -254,7 +254,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.67 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -274,7 +274,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.67 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -318,7 +318,7 @@ which Ultralytics exports with `model.export(format="onnx", embed=1)`.
 
 | Option                    | Short | Description                                                                                                                                                                                           | Default                                                                      |
 | ------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `--model`                 | `-m`  | Path to ONNX model file; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                                                                         | `yolo26n.onnx`                                                               |
+| `--model`                 | `-m`  | Path to ONNX model file, or OpenVINO `.xml` file or export folder; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                               | `yolo26n.onnx`                                                               |
 | `--task`                  |       | Task type (`detect`, `segment`, `semantic`\*, `depth`\*, `classify`, `pose`, `obb`); selects nano model when `--model` is omitted                                                                     | `detect`                                                                     |
 | `--source`                | `-s`  | Input source (image, directory, glob, video, webcam index, or URL)                                                                                                                                    | Task-dependent Ultralytics URL assets                                        |
 | `--conf`                  |       | Confidence threshold                                                                                                                                                                                  | `0.25` (`0.1` for `track`)                                                   |
@@ -404,7 +404,7 @@ Add to your `Cargo.toml` (choose one):
 ```toml
 # Stable release from crates.io
 [dependencies]
-ultralytics-inference = "0.0.67"
+ultralytics-inference = "0.0.68"
 ```
 
 ```toml
@@ -716,7 +716,7 @@ cargo build --release --features cuda
 # NVIDIA TensorRT
 cargo build --release --features tensorrt
 
-# NVIDIA GPU preprocessing + zero-copy TensorRT input (fastest; needs CUDA toolkit)
+# NVIDIA GPU preprocessing + zero-copy CUDA/TensorRT input (fastest; needs CUDA toolkit)
 cargo build --release --features cuda-preprocess
 
 # Apple CoreML (macOS/iOS)
@@ -739,7 +739,7 @@ Each accelerator feature links a prebuilt ONNX Runtime containing that provider.
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.67", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.68", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
@@ -760,36 +760,36 @@ ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --
 
 Default features (enabled unless `--no-default-features` is passed): `annotate`, `visualize`.
 
-| Feature           | Description                                                                                           |
-| ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `annotate`        | Image annotation for `--save` (default)                                                               |
-| `visualize`       | Real-time window display for `--show` (default)                                                       |
-| `video`           | Video file decoding/encoding (requires FFmpeg)                                                        |
-| `track`           | Object tracking: the `track` command and `Tracker`                                                    |
-| `cuda`            | NVIDIA CUDA support                                                                                   |
-| `tensorrt`        | NVIDIA TensorRT optimization (includes `cuda`)                                                        |
-| `cuda-preprocess` | GPU preprocessing + zero-copy TensorRT input (needs CUDA toolkit; see [`docs/CUDA.md`](docs/CUDA.md)) |
-| `coreml`          | Apple CoreML (macOS/iOS)                                                                              |
-| `openvino`        | Intel OpenVINO (Linux and Windows x64)                                                                |
-| `openvino-native` | Loads native OpenVINO IR (`.xml`) models, see [`docs/OPENVINO.md`](docs/OPENVINO.md)                  |
-| `onednn`          | Intel oneDNN                                                                                          |
-| `rocm`            | AMD ROCm (needs your own ONNX Runtime build, none is published)                                       |
-| `migraphx`        | AMD MIGraphX (Linux x64, `--device migraphx:0`)                                                       |
-| `directml`        | DirectML (Windows)                                                                                    |
-| `nnapi`           | Android Neural Networks API                                                                           |
-| `qnn`             | Qualcomm Neural Networks                                                                              |
-| `xnnpack`         | XNNPACK (cross-platform)                                                                              |
-| `acl`             | ARM Compute Library                                                                                   |
-| `tvm`             | Apache TVM                                                                                            |
-| `rknpu`           | Rockchip NPU                                                                                          |
-| `cann`            | Huawei CANN                                                                                           |
-| `webgpu`          | WebGPU                                                                                                |
-| `azure`           | Azure                                                                                                 |
-| `nvidia`          | Convenience: CUDA + TensorRT                                                                          |
-| `amd`             | Convenience: ROCm + MIGraphX                                                                          |
-| `intel`           | Convenience: OpenVINO + oneDNN                                                                        |
-| `mobile`          | Convenience: NNAPI + CoreML + QNN                                                                     |
-| `all`             | Convenience: annotate + visualize + video + track                                                     |
+| Feature           | Description                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `annotate`        | Image annotation for `--save` (default)                                                                                                 |
+| `visualize`       | Real-time window display for `--show` (default)                                                                                         |
+| `video`           | Video file decoding/encoding (requires FFmpeg)                                                                                          |
+| `track`           | Object tracking: the `track` command and `Tracker`                                                                                      |
+| `cuda`            | NVIDIA CUDA support                                                                                                                     |
+| `tensorrt`        | NVIDIA TensorRT optimization (includes `cuda`)                                                                                          |
+| `cuda-preprocess` | GPU preprocessing + zero-copy CUDA/TensorRT input (implies `cuda` + `tensorrt`; needs CUDA toolkit; see [`docs/CUDA.md`](docs/CUDA.md)) |
+| `coreml`          | Apple CoreML (macOS/iOS)                                                                                                                |
+| `openvino`        | Intel OpenVINO (Linux and Windows x64)                                                                                                  |
+| `openvino-native` | Loads native OpenVINO IR (`.xml`) models, see [`docs/OPENVINO.md`](docs/OPENVINO.md)                                                    |
+| `onednn`          | Intel oneDNN                                                                                                                            |
+| `rocm`            | AMD ROCm (needs your own ONNX Runtime build, none is published)                                                                         |
+| `migraphx`        | AMD MIGraphX (Linux x64, `--device migraphx:0`)                                                                                         |
+| `directml`        | DirectML (Windows)                                                                                                                      |
+| `nnapi`           | Android Neural Networks API                                                                                                             |
+| `qnn`             | Qualcomm Neural Networks                                                                                                                |
+| `xnnpack`         | XNNPACK (cross-platform)                                                                                                                |
+| `acl`             | ARM Compute Library                                                                                                                     |
+| `tvm`             | Apache TVM                                                                                                                              |
+| `rknpu`           | Rockchip NPU                                                                                                                            |
+| `cann`            | Huawei CANN                                                                                                                             |
+| `webgpu`          | WebGPU                                                                                                                                  |
+| `azure`           | Azure                                                                                                                                   |
+| `nvidia`          | Convenience: CUDA + TensorRT                                                                                                            |
+| `amd`             | Convenience: ROCm + MIGraphX                                                                                                            |
+| `intel`           | Convenience: OpenVINO + oneDNN                                                                                                          |
+| `mobile`          | Convenience: NNAPI + CoreML + QNN                                                                                                       |
+| `all`             | Convenience: annotate + visualize + video + track                                                                                       |
 
 ## 🌐 Browser / WebGPU (WASM)
 
@@ -865,6 +865,13 @@ One of the key benefits of this library is a Rust/ONNX Runtime stack with no PyT
 | ------------- | ---------------------------------- |
 | `minifb`      | Window creation and buffer display |
 | `ffmpeg-next` | Video decoding/encoding (ffmpeg)   |
+
+### Optional Dependencies (for Hardware Acceleration)
+
+| Crate      | Feature           | Purpose                                                       |
+| ---------- | ----------------- | ------------------------------------------------------------- |
+| `cudarc`   | `cuda-preprocess` | CUDA driver/NVRTC bindings for fused GPU preprocessing        |
+| `openvino` | `openvino-native` | Runtime-linked OpenVINO C API bindings for native IR (`.xml`) |
 
 ### Video Support (FFmpeg)
 

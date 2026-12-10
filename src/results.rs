@@ -100,15 +100,23 @@ impl SemanticMask {
     /// [`IGNORE`](Self::IGNORE)).
     #[must_use]
     pub fn class_ids(&self) -> Vec<usize> {
-        let mut seen = vec![false; usize::from(u16::MAX) + 1];
+        let mut seen = [0u64; 1024];
         for &v in &self.data {
-            seen[usize::from(v)] = true;
+            let i = usize::from(v);
+            seen[i >> 6] |= 1u64 << (i & 63);
         }
-        seen[usize::from(Self::IGNORE)] = false;
-        seen.iter()
-            .enumerate()
-            .filter_map(|(i, &present)| if present { Some(i) } else { None })
-            .collect()
+        let ignore = usize::from(Self::IGNORE);
+        seen[ignore >> 6] &= !(1u64 << (ignore & 63));
+        let mut ids = Vec::new();
+        for (word_idx, &word) in seen.iter().enumerate() {
+            let mut w = word;
+            let base = word_idx << 6;
+            while w != 0 {
+                ids.push(base + w.trailing_zeros() as usize);
+                w &= w - 1;
+            }
+        }
+        ids
     }
 }
 
@@ -128,9 +136,10 @@ impl DepthMap {
         Self { data, orig_shape }
     }
 
-    /// `(min, max)` over the valid (`> 0`) depth pixels in one pass, or `None` if there are none.
-    /// Eight independent lanes let the compiler vectorize the scan.
-    fn valid_range(&self) -> Option<(f32, f32)> {
+    /// Minimum and maximum depth in meters over valid (`> 0`) pixels in one pass, or `None`
+    /// if there are none. Eight independent lanes let the compiler vectorize the scan.
+    #[must_use]
+    pub fn range(&self) -> Option<(f32, f32)> {
         const LANES: usize = 8;
         let scan = |lo: &mut [f32; LANES], hi: &mut [f32; LANES], chunk: &[f32]| {
             for (i, &v) in chunk.iter().enumerate() {
@@ -141,10 +150,7 @@ impl DepthMap {
         };
         let (mut lo, mut hi) = ([f32::INFINITY; LANES], [f32::NEG_INFINITY; LANES]);
         let data = self.data.as_standard_layout();
-        let (chunks, rest) = data
-            .as_slice()
-            .expect("standard layout is contiguous")
-            .as_chunks::<LANES>();
+        let (chunks, rest) = data.as_slice().unwrap_or(&[]).as_chunks::<LANES>();
         for chunk in chunks {
             scan(&mut lo, &mut hi, chunk);
         }
@@ -157,23 +163,41 @@ impl DepthMap {
     /// Minimum depth in meters over valid (`> 0`) pixels, or `None` if there are none.
     #[must_use]
     pub fn min_depth(&self) -> Option<f32> {
-        self.valid_range().map(|(lo, _)| lo)
+        self.range().map(|(lo, _)| lo)
     }
 
     /// Maximum depth in meters over valid (`> 0`) pixels, or `None` if there are none.
     #[must_use]
     pub fn max_depth(&self) -> Option<f32> {
-        self.valid_range().map(|(_, hi)| hi)
+        self.range().map(|(_, hi)| hi)
     }
 
-    /// Color-normalization range `(min, max)` for visualization: the valid-pixel span,
-    /// widened so `max > min`, falling back to `(0.0, 1.0)` when no pixels are valid.
-    fn value_range(&self) -> (f32, f32) {
-        match self.valid_range() {
-            Some((lo, hi)) if hi > lo => (lo, hi),
-            Some((lo, _)) => (lo, lo + 1e-6),
-            None => (0.0, 1.0),
-        }
+    /// Build a per-pixel colorizer for `colormap` and normalization `viz`, or `None` when no
+    /// pixel is valid (`> 0`), so every pixel colorizes to black. `Metric` uses `range` when
+    /// given instead of rescanning the map.
+    pub(crate) fn colorizer(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+    ) -> Option<DepthColorizer> {
+        let (lo, inv, disparity) = match viz {
+            DepthViz::Metric => {
+                let (vmin, vmax) = range.or_else(|| self.range())?;
+                let span = if vmax > vmin { vmax - vmin } else { 1e-6 };
+                (vmin, 1.0 / span, false)
+            }
+            DepthViz::Disparity => {
+                let (lo, hi) = disparity_percentiles(&self.data)?;
+                (lo, 1.0 / (hi - lo).max(1e-6), true)
+            }
+        };
+        Some(DepthColorizer {
+            lo,
+            inv,
+            disparity,
+            colormap,
+        })
     }
 
     /// Colorize into row-major RGB (`H*W` entries), invalid (`<= 0`) pixels black.
@@ -184,60 +208,77 @@ impl DepthMap {
     /// warm and single-pixel outliers no longer wash out the range.
     #[must_use]
     pub fn colorize(&self, colormap: Colormap, viz: DepthViz) -> Vec<[u8; 3]> {
+        self.colorize_with(colormap, viz, None, |rgb| rgb)
+    }
+
+    /// Colorize into row-major opaque RGBA bytes (`H*W*4`), invalid (`<= 0`) pixels black.
+    ///
+    /// Pass a precomputed [`range`](Self::range) to avoid rescanning the map under
+    /// [`DepthViz::Metric`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn colorize_rgba_with_range(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+    ) -> Vec<u8> {
+        self.colorize_with(colormap, viz, range, |[r, g, b]| [r, g, b, 255])
+            .into_flattened()
+    }
+
+    /// Colorize every pixel and `pack` its RGB color into the output type.
+    fn colorize_with<T: Copy + Send + Sync>(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+        pack: impl Fn([u8; 3]) -> T + Sync,
+    ) -> Vec<T> {
         let data = &self.data;
-        let black = [0u8; 3];
-        // Per-viz normalization bounds: `Metric` maps depth directly over its valid min/max;
-        // `Disparity` maps inverse depth over its 2-98 percentile. Both then share the same
-        // per-pixel mapping below (invalid pixels black, everything else clamped to `[0, 1]`).
-        let (lo, inv, disparity) = match viz {
-            DepthViz::Metric => {
-                let (vmin, vmax) = self.value_range();
-                (vmin, 1.0 / (vmax - vmin), false)
-            }
-            DepthViz::Disparity => {
-                let Some((lo, hi)) = disparity_percentiles(data) else {
-                    return vec![black; data.len()];
-                };
-                (lo, 1.0 / (hi - lo).max(1e-6), true)
-            }
+        let black = pack([0, 0, 0]);
+        let Some(colorizer) = self.colorizer(colormap, viz, range) else {
+            return vec![black; data.len()];
         };
         // Per-pixel colormap sampling over a full frame (590k pixels at 768x768), so it is
         // worth spreading across cores; `crate::parallel` is sequential on wasm.
         let Some(src) = data.as_slice() else {
             // Non-contiguous storage cannot be chunked; fall back to the sequential map.
-            return data
-                .iter()
-                .map(|&d| Self::pixel(d, lo, inv, disparity, colormap, black))
-                .collect();
+            return data.iter().map(|&d| pack(colorizer.sample(d))).collect();
         };
         let mut out = vec![black; src.len()];
         out.par_chunks_mut(COLORIZE_CHUNK)
             .enumerate()
             .for_each(|(c, dst)| {
                 let base = c * COLORIZE_CHUNK;
-                for (k, px) in dst.iter_mut().enumerate() {
-                    *px = Self::pixel(src[base + k], lo, inv, disparity, colormap, black);
+                for (px, &d) in dst.iter_mut().zip(&src[base..]) {
+                    *px = pack(colorizer.sample(d));
                 }
             });
         out
     }
+}
 
-    /// Map one depth sample to its color: invalid (non-positive) pixels stay `black`,
+/// Per-pixel depth colorizer produced by [`DepthMap::colorizer`].
+#[derive(Clone, Copy)]
+pub(crate) struct DepthColorizer {
+    lo: f32,
+    inv: f32,
+    disparity: bool,
+    colormap: Colormap,
+}
+
+impl DepthColorizer {
+    /// Map one depth sample to its RGB color: invalid (non-positive) pixels return black,
     /// everything else is normalized into `[0, 1]` and sampled from `colormap`.
     #[inline]
-    fn pixel(
-        d: f32,
-        lo: f32,
-        inv: f32,
-        disparity: bool,
-        colormap: Colormap,
-        black: [u8; 3],
-    ) -> [u8; 3] {
+    pub(crate) fn sample(self, d: f32) -> [u8; 3] {
         if d > 0.0 {
-            let v = if disparity { 1.0 / d } else { d };
-            colormap.sample(((v - lo) * inv).clamp(0.0, 1.0))
+            let v = if self.disparity { 1.0 / d } else { d };
+            self.colormap
+                .sample(((v - self.lo) * self.inv).clamp(0.0, 1.0))
         } else {
-            black
+            [0, 0, 0]
         }
     }
 }
@@ -256,44 +297,49 @@ fn locate(hist: &[u32], mut rank: usize) -> (usize, usize) {
 /// Return the 2nd and 98th percentiles of the inverse depth `1/d` over the positive samples
 /// (`None` when there are none).
 ///
-/// Positive floats order like their bit patterns, so two counting passes (top 16 bits, then
-/// the low 16 bits inside the bins holding the two ranks) find the exact values without
-/// copying or partitioning the frame.
+/// Positive floats order like their bit patterns with sign bit 0, and `1/d` is monotonically
+/// non-increasing for `d > 0`. Two counting passes over `d.to_bits()` (top 15 bits, then the
+/// low 16 bits of the bins holding the reversed ranks `n - 1 - k`) find the exact depths and
+/// only compute the two final reciprocals.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
 fn disparity_percentiles(data: &ndarray::Array2<f32>) -> Option<(f32, f32)> {
-    let bits = |d: f32| (1.0 / d).to_bits();
-    let valid = || data.iter().copied().filter(|&d| d > 0.0);
-    let mut high = vec![0u32; 1 << 16];
-    for d in valid() {
-        high[(bits(d) >> 16) as usize] += 1;
+    let layout = data.as_standard_layout();
+    let slice = layout.as_slice().expect("standard layout is contiguous");
+    let mut high = vec![0u32; 1 << 15];
+    let mut n = 0usize;
+    for &d in slice {
+        if d > 0.0 {
+            high[(d.to_bits() >> 16) as usize] += 1;
+            n += 1;
+        }
     }
-    let n: usize = high.iter().map(|&c| c as usize).sum();
     if n == 0 {
         return None;
     }
     let idx = |p: f32| ((p * (n - 1) as f32).round() as usize).min(n - 1);
-    let ((lo_bin, lo_rank), (hi_bin, hi_rank)) =
-        (locate(&high, idx(0.02)), locate(&high, idx(0.98)));
-    let mut lo_low = vec![0u32; 1 << 16];
-    let mut hi_low = vec![0u32; 1 << 16];
-    for b in valid().map(bits) {
-        if (b >> 16) as usize == lo_bin {
-            lo_low[(b & 0xFFFF) as usize] += 1;
+    // Ascending depth ranks: the near rank holds the 98th disparity percentile, the far one the 2nd.
+    let (near_bin, near_rank) = locate(&high, n - 1 - idx(0.98));
+    let (far_bin, far_rank) = locate(&high, n - 1 - idx(0.02));
+    let mut near_low = vec![0u32; 1 << 16];
+    let mut far_low = vec![0u32; 1 << 16];
+    for b in slice.iter().filter(|&&d| d > 0.0).map(|d| d.to_bits()) {
+        if (b >> 16) as usize == near_bin {
+            near_low[(b & 0xFFFF) as usize] += 1;
         }
-        if (b >> 16) as usize == hi_bin {
-            hi_low[(b & 0xFFFF) as usize] += 1;
+        if (b >> 16) as usize == far_bin {
+            far_low[(b & 0xFFFF) as usize] += 1;
         }
     }
-    let value = |bin: usize, low: &[u32], rank: usize| {
+    let depth = |bin: usize, low: &[u32], rank: usize| {
         f32::from_bits(((bin as u32) << 16) | locate(low, rank).0 as u32)
     };
     Some((
-        value(lo_bin, &lo_low, lo_rank),
-        value(hi_bin, &hi_low, hi_rank),
+        1.0 / depth(far_bin, &far_low, far_rank),
+        1.0 / depth(near_bin, &near_low, near_rank),
     ))
 }
 
@@ -482,7 +528,7 @@ impl Results {
         }
 
         if let Some(ref depth) = self.depth {
-            return match depth.valid_range() {
+            return match depth.range() {
                 Some((lo, hi)) => format!("depth {lo:.2}-{hi:.2}m"),
                 None => "depth (no valid pixels)".to_string(),
             };
@@ -1471,6 +1517,18 @@ mod tests {
         assert_eq!(results.len(), 0);
         assert!(results.is_empty());
         assert_eq!(results.semantic_mask.as_ref().unwrap().classes_present(), 3);
+
+        // Word-boundary IDs, max valid ID, IGNORE exclusion, and non-contiguous storage.
+        let boundary = array![[0u16, 63, 64], [127, u16::MAX - 1, SemanticMask::IGNORE]];
+        let expected = vec![0, 63, 64, 127, usize::from(u16::MAX) - 1];
+        assert_eq!(
+            SemanticMask::new(boundary.clone(), (2, 3)).class_ids(),
+            expected
+        );
+        assert_eq!(
+            SemanticMask::new(boundary.reversed_axes(), (3, 2)).class_ids(),
+            expected
+        );
     }
 
     #[test]
@@ -1505,10 +1563,10 @@ mod tests {
         );
         let map = ndarray::Array2::from_shape_vec((7, 13), values.clone()).unwrap();
         let depth = DepthMap::new(map.clone(), (7, 13));
-        assert_eq!(depth.valid_range(), Some(expected));
+        assert_eq!(depth.range(), Some(expected));
         // A transposed view is not contiguous, so it takes the copying path.
         let strided = DepthMap::new(map.reversed_axes(), (13, 7));
-        assert_eq!(strided.valid_range(), Some(expected));
+        assert_eq!(strided.range(), Some(expected));
     }
 
     #[test]
@@ -1518,24 +1576,78 @@ mod tests {
         clippy::cast_sign_loss
     )]
     fn test_disparity_percentiles_match_a_full_sort() {
-        // Pseudo-random depths with invalid (non-positive) samples mixed in.
+        let expected = |data: &ndarray::Array2<f32>| -> Option<(f32, f32)> {
+            let mut sorted: Vec<f32> = data
+                .iter()
+                .copied()
+                .filter(|&d| d > 0.0)
+                .map(|d| 1.0 / d)
+                .collect();
+            if sorted.is_empty() {
+                return None;
+            }
+            sorted.sort_by(f32::total_cmp);
+            let n = sorted.len();
+            let at = |p: f32| sorted[((p * (n - 1) as f32).round() as usize).min(n - 1)];
+            Some((at(0.02), at(0.98)))
+        };
+        let check = |label: &str, data: &ndarray::Array2<f32>| {
+            let got = disparity_percentiles(data);
+            let exp = expected(data);
+            assert_eq!(
+                got.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                exp.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                "{label}: got {got:?}, expected {exp:?}"
+            );
+        };
+
+        // Pseudo-random depths with invalid (non-positive) samples mixed in, plus strided view.
         let depths: Vec<f32> = (0..5000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 8) as f32 / 4000.0 - 1.0)
             .collect();
-        let mut sorted: Vec<f32> = depths
-            .iter()
-            .filter(|&&d| d > 0.0)
-            .map(|&d| 1.0 / d)
-            .collect();
-        sorted.sort_by(f32::total_cmp);
-        let n = sorted.len();
-        let at = |p: f32| sorted[((p * (n - 1) as f32).round() as usize).min(n - 1)];
+        let grid = ndarray::Array2::from_shape_vec((50, 100), depths).unwrap();
+        check("random", &grid);
+        check("strided", &grid.reversed_axes());
 
-        let (lo, hi) =
-            disparity_percentiles(&ndarray::Array2::from_shape_vec((50, 100), depths).unwrap())
-                .unwrap();
-        assert_eq!((lo, hi), (at(0.02), at(0.98)));
-        assert!(disparity_percentiles(&ndarray::array![[0.0, -1.0]]).is_none());
+        // Empty and all-invalid inputs.
+        check("empty", &Array2::zeros((0, 0)));
+        check(
+            "invalid",
+            &ndarray::array![[0.0, -0.0, -1.0, f32::NEG_INFINITY, f32::NAN]],
+        );
+
+        // Single valid value, and both ranks in the same high bin.
+        check("single", &ndarray::array![[0.0, 4.0, f32::NAN]]);
+        let narrow: Vec<f32> = (0..100).map(|i| (i as f32).mul_add(1e-4, 2.0)).collect();
+        check(
+            "same high bin",
+            &Array2::from_shape_vec((10, 10), narrow).unwrap(),
+        );
+
+        // Ties and asymmetric rounding rank (n = 26: round(0.02*25)=1, round(0.98*25)=25).
+        check("all ties", &Array2::from_elem((5, 5), 3.0));
+        let asym: Vec<f32> = (1..=26).map(|i| i as f32).collect();
+        check(
+            "asymmetric rounding",
+            &Array2::from_shape_vec((2, 13), asym).unwrap(),
+        );
+
+        // Extreme IEEE 754 values: subnormals (including overflow to +inf), +inf, MAX, NaN, <= 0.
+        let extremes = ndarray::array![[
+            f32::from_bits(1),
+            f32::from_bits(2),
+            f32::from_bits(0x7FFF),
+            f32::MIN_POSITIVE,
+            1.0,
+            1.0,
+            f32::MAX,
+            f32::INFINITY,
+            0.0,
+            -0.0,
+            -2.0,
+            f32::NAN,
+        ]];
+        check("extremes", &extremes);
     }
 
     #[test]

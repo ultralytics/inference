@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ndarray::{Array3, Array4, Axis};
+use ndarray::{Array3, Array4, ArrayView4, Axis, s};
 use ort::session::Session;
 use ort::value::{TensorRef, ValueType};
 
@@ -76,13 +76,19 @@ impl Reid {
         let bs = self.batch.unwrap_or(n);
         let mut feats = Vec::with_capacity(n);
         for start in (0..n).step_by(bs) {
-            if bs == n {
-                feats.extend(self.run(&batch)?);
+            if start + bs <= n {
+                feats.extend(self.run(&batch.slice(s![start..start + bs, .., .., ..]))?);
             } else {
-                let chunk = Array4::from_shape_fn((bs, 3, h, w), |(k, c, y, x)| {
-                    batch[[(start + k).min(n - 1), c, y, x]]
-                });
-                feats.extend(self.run(&chunk)?.into_iter().take(n - start));
+                let rem = n - start;
+                let mut chunk = Array4::<f32>::zeros((bs, 3, h, w));
+                chunk
+                    .slice_mut(s![..rem, .., .., ..])
+                    .assign(&batch.slice(s![start..n, .., .., ..]));
+                let last = batch.slice(s![n - 1, .., .., ..]);
+                for k in rem..bs {
+                    chunk.slice_mut(s![k, .., .., ..]).assign(&last);
+                }
+                feats.extend(self.run(&chunk.view())?.into_iter().take(rem));
             }
         }
         let mut feats = feats.into_iter();
@@ -90,10 +96,10 @@ impl Reid {
     }
 
     /// Run a batch, returning one feature per image.
-    fn run(&mut self, batch: &Array4<f32>) -> Result<Vec<Vec<f32>>> {
+    fn run(&mut self, batch: &ArrayView4<'_, f32>) -> Result<Vec<Vec<f32>>> {
         let fail = |e: ort::Error| InferenceError::InferenceError(format!("ReID: {e}"));
         let images = batch.len_of(Axis(0)).max(1);
-        let input = TensorRef::from_array_view(batch.view()).map_err(fail)?;
+        let input = TensorRef::from_array_view(*batch).map_err(fail)?;
         let outputs = self.session.run(ort::inputs![input]).map_err(fail)?;
         let (_, data) = outputs[0].try_extract_tensor::<f32>().map_err(fail)?;
         let dim = data.len() / images;
@@ -139,17 +145,35 @@ fn resize(
         .iter()
         .map(|&[x1, y1, x2, y2]| (taps(y2 - y1, h), taps(x2 - x1, w)))
         .collect();
-    out.par_chunks_mut(w).enumerate().for_each(|(r, out)| {
-        let (k, c, y) = (r / (3 * h), r / h % 3, r % h);
-        let ([x1, y1, ..], (ys, xs)) = (crops[k], &taps[k]);
-        let (y0, y1b, ly) = ys[y];
-        let row = |y: usize| &rgb[(y1 + y) * stride + x1 * 3..];
-        let (r0, r1) = (row(y0), row(y1b));
-        for (o, &(x0, x1, lx)) in out.iter_mut().zip(xs) {
-            let p = |r: &[u8], x: usize| unit[usize::from(r[x * 3 + c])];
-            let top = (1.0 - lx).mul_add(p(r0, x0), lx * p(r0, x1));
-            let bottom = (1.0 - lx).mul_add(p(r1, x0), lx * p(r1, x1));
-            *o = (1.0 - ly).mul_add(top, ly * bottom);
-        }
-    });
+    let plane = h * w;
+    out.par_chunks_mut(3 * plane)
+        .enumerate()
+        .for_each(|(k, crop_out)| {
+            let ([x1, y1, ..], (ys, xs)) = (crops[k], &taps[k]);
+            let (ch0, rest) = crop_out.split_at_mut(plane);
+            let (ch1, ch2) = rest.split_at_mut(plane);
+            ch0.par_chunks_mut(w)
+                .zip(ch1.par_chunks_mut(w))
+                .zip(ch2.par_chunks_mut(w))
+                .enumerate()
+                .for_each(|(y, ((o0, o1), o2))| {
+                    let (y0, y1b, ly) = ys[y];
+                    let wy = 1.0 - ly;
+                    let row = |y: usize| &rgb[(y1 + y) * stride + x1 * 3..];
+                    let (r0, r1) = (row(y0), row(y1b));
+                    let out_rows = [o0, o1, o2];
+                    for (x, &(x0, x1, lx)) in xs.iter().enumerate() {
+                        let wx = 1.0 - lx;
+                        let (p00, p01) = (&r0[x0 * 3..][..3], &r0[x1 * 3..][..3]);
+                        let (p10, p11) = (&r1[x0 * 3..][..3], &r1[x1 * 3..][..3]);
+                        for c in 0..3 {
+                            let top = wx
+                                .mul_add(unit[usize::from(p00[c])], lx * unit[usize::from(p01[c])]);
+                            let bottom = wx
+                                .mul_add(unit[usize::from(p10[c])], lx * unit[usize::from(p11[c])]);
+                            out_rows[c][x] = wy.mul_add(top, ly * bottom);
+                        }
+                    }
+                });
+        });
 }

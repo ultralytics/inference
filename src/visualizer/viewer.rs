@@ -56,6 +56,13 @@ impl Viewer {
         })
     }
 
+    /// Check whether the window is still open and neither quit key is pressed.
+    fn is_active(&self) -> bool {
+        self.window.is_open()
+            && !self.window.is_key_down(Key::Escape)
+            && !self.window.is_key_down(Key::Q)
+    }
+
     /// Update the window with a new image.
     ///
     /// The image is resized to fit the window if necessary.
@@ -72,10 +79,7 @@ impl Viewer {
     ///
     /// Returns an error if the window update fails.
     pub fn update(&mut self, image: &DynamicImage) -> Result<bool> {
-        if !self.window.is_open()
-            || self.window.is_key_down(Key::Escape)
-            || self.window.is_key_down(Key::Q)
-        {
+        if !self.is_active() {
             return Ok(false);
         }
 
@@ -89,10 +93,7 @@ impl Viewer {
 
         // Pack each pixel as the 0x00RRGGBB minifb expects, borrowing the samples of an
         // RGB8 image (annotated frames are) instead of copying them.
-        let rgb = image.as_rgb8().map_or_else(
-            || std::borrow::Cow::Owned(image.to_rgb8()),
-            std::borrow::Cow::Borrowed,
-        );
+        let rgb = crate::preprocessing::as_rgb8(image);
         for (px, &[r, g, b]) in self.buffer.iter_mut().zip(rgb.as_raw().as_chunks::<3>().0) {
             *px = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         }
@@ -133,18 +134,17 @@ impl Viewer {
 
         let start = std::time::Instant::now();
         while start.elapsed() < duration {
-            if !self.window.is_open()
-                || self.window.is_key_down(Key::Escape)
-                || self.window.is_key_down(Key::Q)
-            {
+            if !self.is_active() {
                 return Ok(false);
             }
             // Use update_with_buffer to ensure the image persists
             // minifb handles frame limiting, so this loop won't spin 100% CPU indiscriminately
             // if limit_update_rate is set (which it is).
-            let _ = self
-                .window
-                .update_with_buffer(&self.buffer, self.width, self.height);
+            self.window
+                .update_with_buffer(&self.buffer, self.width, self.height)
+                .map_err(|e| {
+                    InferenceError::VisualizerError(format!("Failed to update window: {e}"))
+                })?;
         }
         Ok(true)
     }
