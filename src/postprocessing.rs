@@ -539,20 +539,16 @@ fn extract_detect_boxes(
         },
     );
 
-    if candidates.is_empty() || max_det == 0 {
+    if candidates.is_empty() {
         return (Array2::zeros((0, 6)), Vec::new());
     }
 
-    // Top-K Selection & Sort, by descending score (NaN last) with ties in prediction order
-    // (what a stable sort gives). Both `select_nth_unstable_by` and `sort_unstable_by` require
-    // a strict total order.
-    let by_score = |a: &Candidate, b: &Candidate| {
-        a.score
-            .is_nan()
-            .cmp(&b.score.is_nan())
-            .then_with(|| b.score.total_cmp(&a.score))
-            .then(a.row.cmp(&b.row))
-    };
+    // Top-K Selection & Sort, by descending score with ties in prediction order (what a stable
+    // sort gives). `total_cmp` keeps a NaN score from panicking, and both of these need the
+    // total order it provides: `select_nth_unstable_by` has unspecified behavior with an
+    // inconsistent comparator.
+    let by_score =
+        |a: &Candidate, b: &Candidate| b.score.total_cmp(&a.score).then(a.row.cmp(&b.row));
     // Like the Python `max_nms`, NMS sees at most the 30000 highest scoring candidates.
     let nms_limit = candidates.len().min(30_000);
     if candidates.len() > nms_limit {

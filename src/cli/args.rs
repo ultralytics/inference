@@ -196,17 +196,11 @@ pub struct PredictArgs {
     pub classes: Option<String>,
 }
 
-#[cfg(feature = "track")]
-fn default_track_conf() -> &'static str {
-    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VALUE.get_or_init(|| InferenceConfig::DEFAULT_TRACK_CONF.to_string())
-}
-
 /// Arguments for the track command, whose confidence threshold defaults to
 /// [`InferenceConfig::DEFAULT_TRACK_CONF`] like Ultralytics `model.track()`.
 #[cfg(feature = "track")]
 #[derive(Args, Debug)]
-#[command(mut_arg("conf", |a| a.default_value(default_track_conf())))]
+#[command(mut_arg("conf", |a| a.default_value("0.1")))]
 pub struct TrackArgs {
     /// Prediction arguments.
     #[command(flatten)]

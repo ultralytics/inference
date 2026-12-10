@@ -369,12 +369,12 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                                     "Semantic class IDs exceed 255 (max={max_id}); saving 16-bit PNG: {}",
                                     out_path.display()
                                 );
-                                let pixels = sm.data.as_slice().map_or_else(
-                                    || std::borrow::Cow::Owned(sm.data.iter().copied().collect()),
-                                    std::borrow::Cow::Borrowed,
-                                );
-                                image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, pixels)
-                                    .map(|img| img.save(&out_path))
+                                image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(
+                                    w,
+                                    h,
+                                    sm.data.iter().copied().collect(),
+                                )
+                                .map(|img| img.save(&out_path))
                             } else {
                                 image::GrayImage::from_raw(
                                     w,
