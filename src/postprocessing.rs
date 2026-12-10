@@ -1015,18 +1015,12 @@ fn postprocess_segment(
     // output0: [1, 4 + nc + nm, 8400]
     // output1: [1, nm, 160, 160] (protos)
 
-    // Derive nm from the protos tensor, or when protos are malformed from the head's feature dim,
-    // the smaller of its last two dims that still holds the box and class columns.
+    // Derive nm from the protos tensor, or when protos are malformed from the head's axis 1, where
+    // segment exports put the 4 + nc + nm features (the axes are ambiguous when preds < features).
     let num_masks = if shape1.len() == 4 {
         shape1[1]
     } else {
-        shape0
-            .iter()
-            .rev()
-            .take(2)
-            .filter(|&&d| d >= 4 + nc)
-            .min()
-            .map_or(0, |&f| f - 4 - nc)
+        shape0.get(1).map_or(0, |&f| f.saturating_sub(4 + nc))
     };
     let expected_features = 4 + nc + num_masks;
 
