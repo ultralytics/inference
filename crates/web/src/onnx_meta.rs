@@ -9,7 +9,6 @@
 //! graph fields are skipped without being parsed. These helpers are pure
 //! (`&[u8] -> map`) and carry no wasm/JS types.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 /// Read a protobuf base-128 varint at `pos`, advancing it. Returns `None` on a
@@ -104,15 +103,13 @@ const FLOAT: u64 = 1;
 /// ONNX `TensorProto.DataType` of a float16 tensor.
 const FLOAT16: u64 = 10;
 
-/// Whether `info` is a named float16 tensor `ValueInfoProto`.
-fn is_f16_value_info(info: &[u8]) -> bool {
-    bytes_field(info, 1).is_some()
-        && bytes_field(info, 2)
-            .and_then(|ty| bytes_field(ty, 1))
-            .is_some_and(|tensor| {
-                fields(tensor)
-                    .any(|(f, value, _)| f == 1 && matches!(value, Value::Varint(FLOAT16)))
-            })
+/// The `TypeProto.Tensor` of a float16 tensor `ValueInfoProto`, `None` for any other type.
+fn f16_tensor_type(info: &[u8]) -> Option<&[u8]> {
+    // `ValueInfoProto.type` (2) -> `TypeProto.tensor_type` (1).
+    let tensor = bytes_field(bytes_field(info, 2)?, 1)?;
+    fields(tensor)
+        .any(|(f, value, _)| f == 1 && matches!(value, Value::Varint(FLOAT16)))
+        .then_some(tensor)
 }
 
 /// Rewrite a model whose graph inputs or outputs are float16 (e.g. a `quantize=16` export
@@ -124,25 +121,6 @@ fn is_f16_value_info(info: &[u8]) -> bool {
 /// models are used as-is without a copy.
 pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
     let graph = bytes_field(model, 7)?;
-    // Fast path: scan only `GraphProto.input` (11) and `GraphProto.output` (12) so FP32
-    // models return `None` with zero allocations.
-    let (mut has_f16_input, mut has_f16_output) = (false, false);
-    for (field, value, _) in fields(graph) {
-        match (field, value) {
-            (11, Value::Bytes(info)) if !has_f16_input && is_f16_value_info(info) => {
-                has_f16_input = true;
-            }
-            (12, Value::Bytes(info)) if is_f16_value_info(info) => {
-                has_f16_output = true;
-                break;
-            }
-            _ => {}
-        }
-    }
-    if !has_f16_input && !has_f16_output {
-        return None;
-    }
-
     // `GraphProto.initializer` (5) and `sparse_initializer` (15, named by its `values` tensor)
     // names; an input backed by one is a weight, not fed at runtime.
     let initializers: HashSet<&[u8]> = fields(graph)
@@ -152,97 +130,55 @@ pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
             _ => None,
         })
         .collect();
-    if !has_f16_output
-        && !fields(graph).any(|(field, value, _)| {
-            field == 11
-                && matches!(
-                    value,
-                    Value::Bytes(info)
-                        if is_f16_value_info(info)
-                            && bytes_field(info, 1).is_some_and(|n| !initializers.contains(n))
-                )
-        })
-    {
+    // `GraphProto.input` (11) not backed by an initializer, and `GraphProto.output` (12).
+    let is_io = |field, info| {
+        field == 12
+            || field == 11 && !bytes_field(info, 1).is_some_and(|n| initializers.contains(n))
+    };
+    // Most models have float32 I/O: return before copying anything.
+    if !fields(graph).any(|(field, value, _)| {
+        matches!(value, Value::Bytes(info) if is_io(field, info) && f16_tensor_type(info).is_some())
+    }) {
         return None;
     }
-
     // Every value name in the graph (node outputs, inputs, outputs, value infos and
     // initializers), so a rename cannot clash with one; each rename joins it as it is made.
-    let mut taken: HashSet<Cow<'_, [u8]>> =
-        initializers.iter().map(|&n| Cow::Borrowed(n)).collect();
+    let mut taken: HashSet<Vec<u8>> = initializers.iter().map(|n| n.to_vec()).collect();
     for (field, value, _) in fields(graph) {
         match (field, value) {
             (1, Value::Bytes(node)) => taken.extend(fields(node).filter_map(|(f, v, _)| match v {
-                Value::Bytes(output) if f == 2 => Some(Cow::Borrowed(output)),
+                Value::Bytes(output) if f == 2 => Some(output.to_vec()),
                 _ => None,
             })),
-            (11..=13, Value::Bytes(info)) => {
-                taken.extend(bytes_field(info, 1).map(Cow::Borrowed));
-            }
+            (11..=13, Value::Bytes(info)) => taken.extend(bytes_field(info, 1).map(<[u8]>::to_vec)),
             _ => {}
         }
     }
-
     // `Cast` nodes into the graph go first and out of it last, keeping the node list
-    // topologically sorted; record only the rewritten I/O fields so the unchanged graph
-    // fields stream straight into `out` in one copy.
-    let (mut head, mut tail) = (Vec::new(), Vec::new());
-    let mut rewritten: Vec<(usize, Vec<u8>)> = Vec::new();
-    let mut body_len = 0usize;
-    for (idx, (field, value, raw)) in fields(graph).enumerate() {
-        // `GraphProto.input` (11) and `GraphProto.output` (12).
-        let update = match value {
-            Value::Bytes(info)
-                if field == 12
-                    || field == 11
-                        && !bytes_field(info, 1).is_some_and(|n| initializers.contains(n)) =>
-            {
-                f32_value_info(info, &mut taken)
-            }
+    // topologically sorted; every other graph field is copied unchanged.
+    let (mut head, mut body, mut tail) = (Vec::new(), Vec::new(), Vec::new());
+    for (field, value, raw) in fields(graph) {
+        let rewritten = match value {
+            Value::Bytes(info) if is_io(field, info) => f32_value_info(info, &mut taken),
             _ => None,
         };
-        if let Some((name, renamed, info)) = update {
-            let mut encoded = Vec::new();
-            write_bytes(&mut encoded, field, &info);
-            body_len += encoded.len();
-            rewritten.push((idx, encoded));
-            if field == 11 {
-                write_bytes(&mut head, 1, &cast_node(&renamed, name, FLOAT16));
-            } else {
-                write_bytes(&mut tail, 1, &cast_node(name, &renamed, FLOAT));
-            }
+        let Some((name, renamed, info)) = rewritten else {
+            body.extend_from_slice(raw);
+            continue;
+        };
+        write_bytes(&mut body, field, &info);
+        if field == 11 {
+            write_bytes(&mut head, 1, &cast_node(&renamed, name, FLOAT16));
         } else {
-            body_len += raw.len();
+            write_bytes(&mut tail, 1, &cast_node(name, &renamed, FLOAT));
         }
     }
-
-    let new_graph_len = head.len() + body_len + tail.len();
-    let graph_field_len =
-        varint_len((7 << 3) | 2) + varint_len(new_graph_len as u64) + new_graph_len;
-    let out_len: usize = fields(model)
-        .map(|(field, _, raw)| {
-            if field == 7 {
-                graph_field_len
-            } else {
-                raw.len()
-            }
-        })
-        .sum();
-    let mut out = Vec::with_capacity(out_len);
+    head.extend(body);
+    head.extend(tail);
+    let mut out = Vec::with_capacity(model.len() + 256);
     for (field, _, raw) in fields(model) {
         if field == 7 {
-            write_varint(&mut out, (7 << 3) | 2);
-            write_varint(&mut out, new_graph_len as u64);
-            out.extend_from_slice(&head);
-            let mut next = rewritten.iter().peekable();
-            for (idx, (_, _, raw)) in fields(graph).enumerate() {
-                if let Some((_, encoded)) = next.next_if(|(i, _)| *i == idx) {
-                    out.extend_from_slice(encoded);
-                } else {
-                    out.extend_from_slice(raw);
-                }
-            }
-            out.extend_from_slice(&tail);
+            write_bytes(&mut out, 7, &head);
         } else {
             out.extend_from_slice(raw);
         }
@@ -255,14 +191,10 @@ pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
 /// rename; `None` otherwise.
 fn f32_value_info<'a>(
     info: &'a [u8],
-    taken: &mut HashSet<Cow<'a, [u8]>>,
+    taken: &mut HashSet<Vec<u8>>,
 ) -> Option<(&'a [u8], Vec<u8>, Vec<u8>)> {
     let name = bytes_field(info, 1)?;
-    // `ValueInfoProto.type` (2) -> `TypeProto.tensor_type` (1).
-    let tensor = bytes_field(bytes_field(info, 2)?, 1)?;
-    if !fields(tensor).any(|(f, value, _)| f == 1 && matches!(value, Value::Varint(FLOAT16))) {
-        return None;
-    }
+    let tensor = f16_tensor_type(info)?;
     // `TypeProto.Tensor`: the float32 `elem_type` (1) plus the original shape.
     let mut tensor_f32 = Vec::new();
     write_int(&mut tensor_f32, 1, FLOAT);
@@ -272,7 +204,7 @@ fn f32_value_info<'a>(
     let mut type_proto = Vec::new();
     write_bytes(&mut type_proto, 1, &tensor_f32);
     let mut renamed = [name, b"_f32"].concat();
-    while !taken.insert(Cow::Owned(renamed.clone())) {
+    while !taken.insert(renamed.clone()) {
         renamed.push(b'_');
     }
     let mut out = Vec::new();
@@ -295,16 +227,6 @@ fn cast_node(input: &[u8], output: &[u8], to: u64) -> Vec<u8> {
     write_bytes(&mut node, 4, b"Cast");
     write_bytes(&mut node, 5, &attr);
     node
-}
-
-/// Encoded length in bytes of `v` as a protobuf base-128 varint.
-fn varint_len(mut v: u64) -> usize {
-    let mut n = 1;
-    while v >= 0x80 {
-        n += 1;
-        v >>= 7;
-    }
-    n
 }
 
 /// Append `v` as a protobuf base-128 varint.

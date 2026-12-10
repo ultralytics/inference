@@ -192,22 +192,15 @@ fn build_preprocess_result(
     let (orig_width, orig_height) = image.dimensions();
     let (geom, scale) = LetterboxGeometry::compute(orig_width, orig_height, target_size, stretch);
 
-    // Borrow RGB8 or RGBA8 samples directly; any other layout converts to RGB8 once.
-    let tensor = match image {
-        DynamicImage::ImageRgb8(rgb) => {
-            fused_zerocopy_preprocess(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
-        }
-        DynamicImage::ImageRgba8(rgba) => fused_zerocopy_preprocess_ch::<4>(
-            rgba.as_raw(),
-            orig_width,
-            orig_height,
-            target_size,
-            &geom,
-        ),
-        _ => {
-            let rgb = image.to_rgb8();
-            fused_zerocopy_preprocess(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
-        }
+    // Borrow the samples of an RGB8 or RGBA8 image; any other layout converts a copy,
+    // dropped here.
+    let tensor = if let DynamicImage::ImageRgba8(rgba) = image {
+        fused_zerocopy_preprocess::<4>(rgba.as_raw(), orig_width, orig_height, target_size, &geom)
+    } else {
+        let rgb = image
+            .as_rgb8()
+            .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed);
+        fused_zerocopy_preprocess::<3>(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
     };
 
     let tensor_f16 = (quantize == Some(Quantization::Fp16)).then(|| tensor_f32_to_f16(&tensor));
@@ -337,20 +330,9 @@ fn get_or_compute_x_lut(src_w: u32, dst_w: u32, channels: usize) -> Arc<Vec<XLut
 /// Zero-copy fused preprocessing for maximum performance.
 ///
 /// Combines bilinear resize, letterbox padding, and NCHW normalization
-/// in a single memory pass with parallel row processing.
-pub(crate) fn fused_zerocopy_preprocess(
-    src_raw: &[u8],
-    src_w: u32,
-    src_h: u32,
-    target_size: (usize, usize),
-    geom: &LetterboxGeometry,
-) -> Array4<f32> {
-    fused_zerocopy_preprocess_ch::<3>(src_raw, src_w, src_h, target_size, geom)
-}
-
-/// Zero-copy fused preprocessing reading the first 3 channels from an interleaved
-/// `CH`-channel (`3` = RGB, `4` = RGBA) source buffer.
-fn fused_zerocopy_preprocess_ch<const CH: usize>(
+/// in a single memory pass with parallel row processing. Reads the first 3 channels of an
+/// interleaved `CH`-channel source (`3` = RGB, `4` = RGBA).
+pub(crate) fn fused_zerocopy_preprocess<const CH: usize>(
     src_raw: &[u8],
     src_w: u32,
     src_h: u32,

@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use image::ImageReader;
 use js_sys::{Float32Array, Uint32Array};
-use ndarray::Array3;
+use ndarray::{Array3, ArrayViewMut2, ShapeBuilder, s};
 use ort::AsPointer;
 use ort::environment::Environment;
 use ort::session::{RunOptions, Session};
@@ -1044,72 +1044,44 @@ fn denormalize_head(
     if !task.has_boxes() {
         return;
     }
-    if shape.len() != 3 || buf.is_empty() {
+    if shape.len() != 3 {
         return;
     }
     let (d1, d2) = (shape[1], shape[2]);
-    // Channel-major [1, C, N] when C <= N (e.g. [1, 84, 8400]); else [1, N, C].
-    let channel_major = d1 <= d2;
-    let (n, c_count) = if channel_major { (d2, d1) } else { (d1, d2) };
-    if c_count < 4 || n == 0 || buf.len() < c_count * n {
+    // Channel-major [1, C, N] when C <= N (e.g. [1, 84, 8400]); else [1, N, C]. Either way
+    // view it as `[C, N]`, so channel `c` is `view.row(c)`.
+    let (c_count, n) = if d1 <= d2 { (d1, d2) } else { (d2, d1) };
+    if c_count < 4 || n == 0 {
+        return;
+    }
+    let Ok(mut view) = ArrayViewMut2::from_shape((c_count, n).set_f(d1 > d2), buf) else {
+        return;
+    };
+
+    // Only scale when coords look normalized, so a pixel-coord export is untouched.
+    if view.slice(s![..4, ..]).iter().any(|v| v.abs() > 2.0) {
         return;
     }
 
     // cx, w scale by width; cy, h scale by height. imgsz is (height, width).
     let (w, h) = (imgsz.1 as f32, imgsz.0 as f32);
+    let mut scale = |c: usize, m: f32| view.row_mut(c).map_inplace(|v| *v *= m);
+    for (c, m) in [w, h, w, h].into_iter().enumerate() {
+        scale(c, m);
+    }
+
     // Pose: keypoint x/y (confidence untouched). The keypoint block follows the
     // box + class channels: it occupies the last `nkpt * ndim` channels.
-    let kpts = (task == Task::Pose)
-        .then_some(kpt_shape)
-        .flatten()
-        .filter(|&(_, ndim)| ndim >= 2)
-        .map(|(nkpt, ndim)| (c_count.saturating_sub(nkpt * ndim), nkpt, ndim));
-
-    // Only scale when coords look normalized, so a pixel-coord export is untouched.
-    if channel_major {
-        if buf[..4 * n].iter().any(|v| v.abs() > 2.0) {
-            return;
-        }
-        for (c, m) in [w, h, w, h].into_iter().enumerate() {
-            for v in &mut buf[c * n..(c + 1) * n] {
-                *v *= m;
-            }
-        }
-        if let Some((start, nkpt, ndim)) = kpts {
-            for k in 0..nkpt {
-                let xc = start + k * ndim;
-                let yc = xc + 1;
-                if yc < c_count {
-                    for v in &mut buf[xc * n..(xc + 1) * n] {
-                        *v *= w;
-                    }
-                    for v in &mut buf[yc * n..(yc + 1) * n] {
-                        *v *= h;
-                    }
-                }
-            }
-        }
-    } else {
-        if buf[..n * c_count]
-            .chunks_exact(c_count)
-            .any(|row| row[..4].iter().any(|v| v.abs() > 2.0))
-        {
-            return;
-        }
-        for row in buf[..n * c_count].chunks_exact_mut(c_count) {
-            row[0] *= w;
-            row[1] *= h;
-            row[2] *= w;
-            row[3] *= h;
-            if let Some((start, nkpt, ndim)) = kpts {
-                for k in 0..nkpt {
-                    let xc = start + k * ndim;
-                    let yc = xc + 1;
-                    if yc < c_count {
-                        row[xc] *= w;
-                        row[yc] *= h;
-                    }
-                }
+    if task == Task::Pose
+        && let Some((nkpt, ndim)) = kpt_shape
+        && ndim >= 2
+    {
+        let start = c_count.saturating_sub(nkpt * ndim);
+        for k in 0..nkpt {
+            let xc = start + k * ndim;
+            if xc + 1 < c_count {
+                scale(xc, w);
+                scale(xc + 1, h);
             }
         }
     }

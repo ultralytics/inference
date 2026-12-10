@@ -220,10 +220,13 @@ impl JsResults {
             } else {
                 overlay
             },
-            semantic_mask: r
-                .semantic_mask
-                .as_ref()
-                .map_or_else(Vec::new, semantic_mask_bytes),
+            semantic_mask: r.semantic_mask.as_ref().map_or_else(Vec::new, |sem| {
+                let mut bytes = Vec::with_capacity(sem.data.len() * 2);
+                for &v in &sem.data {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                bytes
+            }),
             depth: build_depth_overlay(r, colormap, viz, depth_range),
             depth_range: depth_range.map(|(lo, hi)| [lo, hi]),
             speed: JsSpeed {
@@ -233,26 +236,6 @@ impl JsResults {
             },
         }
     }
-}
-
-/// Copy a `u16` class map as little-endian bytes, using a single contiguous copy when
-/// `data` is contiguous on little-endian targets (such as wasm32).
-fn semantic_mask_bytes(sem: &SemanticMask) -> Vec<u8> {
-    #[cfg(target_endian = "little")]
-    if let Some(slice) = sem.data.as_slice() {
-        #[allow(unsafe_code)]
-        // SAFETY: `u16` has no padding or invalid bit patterns, and `target_endian = "little"`
-        // matches the little-endian byte order expected by the JS `Uint16Array` view.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
-        };
-        return bytes.to_vec();
-    }
-    let mut bytes = Vec::with_capacity(sem.data.len() * 2);
-    for &v in &sem.data {
-        bytes.extend_from_slice(&v.to_le_bytes());
-    }
-    bytes
 }
 
 /// The part of one instance mask inside its box, borrowed while drawing it straight away and
@@ -362,12 +345,5 @@ fn build_depth_overlay(
     if depth.data.dim() != (h, w) {
         return Vec::new();
     }
-    let Some(range) = range else {
-        let mut buf = vec![0u8; w * h * 4];
-        for px in buf.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        return buf;
-    };
-    depth.colorize_rgba_with_range(colormap, viz, Some(range))
+    depth.colorize_rgba_with_range(colormap, viz, range)
 }
