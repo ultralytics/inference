@@ -174,23 +174,24 @@ GitHub release 资源不会返回 `Access-Control-Allow-Origin`，因此浏览�
 
 `predict()` 和 `track()` 返回的 `Results` 对象，其字段名与 Rust/Ultralytics 的 `Results` API 一一对应，`id` 由 `track()` 设置：
 
-| 字段               | 类型                                                                   | 任务                  |
-| ------------------ | ---------------------------------------------------------------------- | --------------------- |
-| `task`             | `string`                                                               | 全部                  |
-| `width` / `height` | `number`                                                               | 全部                  |
-| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                    | detect、segment、pose |
-| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`                 | obb                   |
-| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                  | pose                  |
-| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color }` or absent | classify              |
-| `masks`            | `Uint8Array`（RGBA 叠加层，`width*height*4`）                          | segment、semantic     |
-| `semantic_mask`    | `Uint16Array`（每像素的类别 id，`width*height`）                       | semantic              |
-| `depth`            | `Uint8Array`（不透明的彩色深度图，`width*height*4`）                   | depth                 |
-| `depth_range`      | `[min, max]`，单位为米                                                 | depth                 |
-| `speed`            | `{ preprocess, inference, postprocess }`，单位 ms                      | 全部                  |
+| 字段               | 类型                                                                  | 任务                  |
+| ------------------ | --------------------------------------------------------------------- | --------------------- |
+| `task`             | `string`                                                              | 全部                  |
+| `width` / `height` | `number`                                                              | 全部                  |
+| `boxes`            | `{ x1, y1, x2, y2, id?, conf, cls, name, color }[]`                   | detect、segment、pose |
+| `obb`              | `{ x, y, w, h, angle, id?, conf, cls, name, color }[]`                | obb                   |
+| `keypoints`        | `{ points: [x, y, conf][], color }[]`                                 | pose                  |
+| `probs`            | `{ top1, top5, top1conf, top5conf, name, top5names, color }` 或不存在 | classify              |
+| `masks`            | `Uint8Array`（RGBA 叠加层，`width*height*4`）                         | segment、semantic     |
+| `semantic_mask`    | `Uint16Array`（每像素的类别 id，`width*height`）                      | semantic              |
+| `depth`            | `Uint8Array`（不透明的彩色深度图，`width*height*4`）                  | depth                 |
+| `depth_range`      | `[min, max]`，单位为米                                                | depth                 |
+| `speed`            | `{ preprocess, inference, postprocess }`，单位 ms                     | 全部                  |
 
-`model.names` 是类别 id 到名称的映射（相当于 Python 中的 `model.names`）。每个检测结果都带有
-其类别的 `color`（模型 `colors` 元数据中的颜色，否则为 Ultralytics 调色板颜色），`annotate()` 绘制 `masks`
-叠加层和姿态骨架时，使用的每条肢体/关键点配色与原生渲染器完全一致。
+`model.task` 返回模型的任务类型（`"detect"`、`"segment"`、`"semantic"`、`"depth"`、`"classify"`、`"pose"` 或
+`"obb"`），`model.names` 是类别 id 到名称的映射（相当于 Python 中的 `model.names`），不再使用模型时可调用
+`model.free()` 释放底层的 wasm 和推理引擎资源。每个检测结果都带有其类别的 `color`（模型 `colors` 元数据中的颜色，
+否则为 Ultralytics 调色板颜色），`annotate()` 绘制 `masks` 叠加层和姿态骨架时，使用的每条肢体/关键点配色与原生渲染器完全一致。
 
 对于 `depth` 任务，`predict(img, { colormap, depthViz })` 用于选择配色方案（默认 `"jet"`，
 另有 `"inferno"`、`"spectral"`、`"gray"`）和归一化方式（默认 `"disparity"`，另有 `"metric"`）；
@@ -255,7 +256,8 @@ await annotate(canvas, img, results, { keypointRadius: 4, skeleton: [[0, 1]] });
   ```
 
   该目录需包含 ONNX Runtime Web 的入口脚本（`ort.webgpu.min.js`，以及 CPU 回退所需的
-  `ort.wasm.min.js`）和 `ort-wasm-simd-threaded.{jsep,asyncify,}.{mjs,wasm}` 二进制文件。如果打包工具没有提供本包自带的
+  `ort.wasm.min.js`），以及 `ort-wasm-simd-threaded.jsep.{mjs,wasm}`（WebGPU）和
+  `ort-wasm-simd-threaded.{mjs,wasm}`（CPU）二进制文件。如果打包工具没有提供本包自带的
   `ultralytics_inference_web_bg.wasm`，可通过 `wasmUrl` 传入其 URL。
 
 - **仅限原生**：场景文字识别（`--ocr`、`TextRecognizer`）和切片推理（`--tile`）属于

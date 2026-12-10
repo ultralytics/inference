@@ -199,11 +199,11 @@ Rust/Ultralytics `Results` API one-to-one, with `id` set by `track()`:
 | `depth_range`      | `[min, max]` in meters                                                 | depth                 |
 | `speed`            | `{ preprocess, inference, postprocess }` ms                            | all                   |
 
-`model.names` is the class id to name map (like `model.names` in Python). Every
-detection carries its class `color` (the model's `colors` metadata entry, else the
-Ultralytics palette), and `annotate()` draws the
-`masks` overlay and the pose skeleton with the same per-limb/keypoint colors as
-the native renderer.
+`model.task` reports the model's task (`"detect"`, `"segment"`, `"semantic"`, `"depth"`, `"classify"`, `"pose"`, or
+`"obb"`), `model.names` is the class id to name map (like `model.names` in Python), and `model.free()` releases the
+underlying wasm and engine resources when you are done with the model. Every detection carries its class `color` (the
+model's `colors` metadata entry, else the Ultralytics palette), and `annotate()` draws the `masks` overlay and the pose
+skeleton with the same per-limb/keypoint colors as the native renderer.
 
 For the `depth` task, `predict(img, { colormap, depthViz })` picks the colormap
 (`"jet"` default, `"inferno"`, `"spectral"`, `"gray"`) and normalization
@@ -278,7 +278,8 @@ the model), pass the same `wasmUrl` you gave `YOLO.load`.
 
   The folder must contain the ONNX Runtime Web entry scripts (`ort.webgpu.min.js`
   and `ort.wasm.min.js` for the CPU fallback) plus the
-  `ort-wasm-simd-threaded.{jsep,asyncify,}.{mjs,wasm}` binaries. If your bundler does not serve this package's
+  `ort-wasm-simd-threaded.jsep.{mjs,wasm}` (WebGPU) and
+  `ort-wasm-simd-threaded.{mjs,wasm}` (CPU) binaries. If your bundler does not serve this package's
   own `ultralytics_inference_web_bg.wasm`, pass its URL as `wasmUrl`.
 
 - **Native only**: scene text OCR (`--ocr`, `TextRecognizer`) and tiled inference (`--tile`) are in the
