@@ -25,33 +25,30 @@ impl Tracker {
     ) {
         let c = &self.config;
         let frame = self.frame_id;
-        let active: Vec<usize> = activated
+        let active: Vec<(u64, [f32; 4])> = activated
             .iter()
             .copied()
             .filter(|&i| all[i].activated && !all[i].occluded)
+            .map(|i| (all[i].id, all[i].xyxy()))
             .collect();
-        // Largest fraction of each unmatched box covered by another active track.
-        let cover: Vec<f32> = unmatched
-            .iter()
-            .map(|&u| {
-                let b = all[u].xyxy();
+        for &i in unmatched {
+            let t = &mut all[i];
+            t.not_matched += 1;
+            let covered = !t.occluded && t.state == State::Tracked && {
+                let b = t.xyxy();
                 let area = (b[2] - b[0]) * (b[3] - b[1]);
                 active
                     .iter()
-                    .filter(|&&a| all[a].id != all[u].id)
-                    .map(|&a| {
-                        let a = all[a].xyxy();
+                    .filter(|&&(a_id, _)| a_id != t.id)
+                    .map(|&(_, a)| {
                         let w = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
                         let h = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
                         w * h / (area + 1e-7)
                     })
                     .fold(0.0, f32::max)
-            })
-            .collect();
-        for (&i, cover) in unmatched.iter().zip(cover) {
-            let t = &mut all[i];
-            t.not_matched += 1;
-            if cover > c.occ_cover_thresh && !t.occluded && t.state == State::Tracked {
+                    > c.occ_cover_thresh
+            };
+            if covered {
                 (t.occluded, t.recently_occluded) = (true, true);
                 (t.occluded_len, t.last_occluded_frame) = (1, frame);
                 let n = t.history.len();

@@ -4,10 +4,9 @@
 //! height-modulated `IoU`, appearance, confidence and corner motion, matched iteratively with a
 //! falling threshold, and new tracks only where no track already is.
 
-use ndarray::{Array2, ArrayView1, s};
+use ndarray::{Array2, s};
 
 use super::bot_sort::dot;
-use super::matching::matrix;
 use super::{State, Track, Tracker, Warp, pair};
 use crate::utils::calculate_iou;
 
@@ -26,6 +25,7 @@ fn corner_directions(a: &[f32; 4], b: &[f32; 4]) -> [[f32; 2]; 4] {
 impl Track {
     fn tt_activate(&mut self, id: u64, frame: u32, min_track_len: u32) {
         self.id = id;
+        self.smooth_feat.clone_from(&self.curr_feat);
         self.record(frame, self.xyxy(), DELTA_T as usize + 1);
         self.tracklet_len = 0;
         self.state = if min_track_len <= 1 {
@@ -83,36 +83,63 @@ impl Track {
 /// Match rows to columns by mutual nearest neighbors under `thresh`, lowering `thresh` by
 /// `step` each round until no pair is left.
 fn iterative_assign(
-    mut cost: Array2<f64>,
+    cost: &Array2<f64>,
     mut thresh: f64,
     step: f64,
 ) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
-    let argmin = |v: ArrayView1<f64>| (0..v.len()).fold(0, |m, i| if v[i] < v[m] { i } else { m });
     let (rows, cols) = cost.dim();
+    if rows == 0 || cols == 0 {
+        return (Vec::new(), (0..rows).collect(), (0..cols).collect());
+    }
+    let cost = cost.as_standard_layout();
+    let data = cost.as_slice().unwrap_or_default();
+    let mut matched_row = vec![false; rows];
+    let mut matched_col = vec![false; cols];
+    let mut nearest_det = vec![0; rows];
+    let mut nearest_track = vec![0; cols];
+    let mut col_min = vec![f64::INFINITY; cols];
     let mut matches = Vec::new();
-    while !cost.is_empty() {
-        let nearest_det: Vec<usize> = cost.rows().into_iter().map(argmin).collect();
-        let nearest_track: Vec<usize> = cost.columns().into_iter().map(argmin).collect();
-        let new: Vec<(usize, usize)> = (0..rows)
-            .map(|t| (t, nearest_det[t]))
-            .filter(|&(t, d)| nearest_track[d] == t && cost[[t, d]] < thresh)
-            .collect();
-        if new.is_empty() {
+    loop {
+        col_min.fill(f64::INFINITY);
+        for t in 0..rows {
+            if matched_row[t] {
+                continue;
+            }
+            let row = &data[t * cols..(t + 1) * cols];
+            let (mut best_d, mut best_v) = (0, f64::INFINITY);
+            for d in 0..cols {
+                if matched_col[d] {
+                    continue;
+                }
+                let v = row[d];
+                if v < best_v {
+                    (best_d, best_v) = (d, v);
+                }
+                if v < col_min[d] {
+                    (col_min[d], nearest_track[d]) = (v, t);
+                }
+            }
+            nearest_det[t] = best_d;
+        }
+        let before = matches.len();
+        for t in 0..rows {
+            if matched_row[t] {
+                continue;
+            }
+            let d = nearest_det[t];
+            if !matched_col[d] && nearest_track[d] == t && data[t * cols + d] < thresh {
+                matched_row[t] = true;
+                matched_col[d] = true;
+                matches.push((t, d));
+            }
+        }
+        if matches.len() == before {
             break;
         }
-        for &(t, d) in &new {
-            cost.row_mut(t).fill(f64::INFINITY);
-            cost.column_mut(d).fill(f64::INFINITY);
-        }
-        matches.extend(new);
         thresh -= step;
     }
-    let u_rows = (0..rows)
-        .filter(|r| !matches.iter().any(|m| m.0 == *r))
-        .collect();
-    let u_cols = (0..cols)
-        .filter(|c| !matches.iter().any(|m| m.1 == *c))
-        .collect();
+    let u_rows = (0..rows).filter(|&r| !matched_row[r]).collect();
+    let u_cols = (0..cols).filter(|&c| !matched_col[c]).collect();
     (matches, u_rows, u_cols)
 }
 
@@ -120,10 +147,23 @@ impl Tracker {
     /// `TrackTrack` cost between arena indices.
     fn tt_cost(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
-        matrix(tracks, dets, |t, d| {
-            let (t, d) = (&all[t], &all[d]);
-            let (a, b) = (t.xyxy(), d.xyxy());
+        let has_reid = self.reid.is_some();
+        let t_boxes: Vec<([f32; 4], [f32; 4])> = tracks
+            .iter()
+            .map(|&t| {
+                let t = &all[t];
+                (t.xyxy(), t.history_box(self.frame_id, DELTA_T))
+            })
+            .collect();
+        let d_boxes: Vec<[f32; 4]> = dets.iter().map(|&d| all[d].xyxy()).collect();
+        Array2::from_shape_fn((tracks.len(), dets.len()), |(i, j)| {
+            let (a, hist) = t_boxes[i];
+            let b = d_boxes[j];
             let iou = calculate_iou(&a, &b);
+            if iou <= 0.1 {
+                return 1.0;
+            }
+            let (t, d) = (&all[tracks[i]], &all[dets[j]]);
             let h_over = a[3].min(b[3]) - a[1].max(b[1]);
             let h_union = a[3].max(b[3]) - a[1].min(b[1]);
             let hmiou = 1.0 - (h_over / (h_union + 1e-9)).clamp(0.0, 1.0) * iou;
@@ -131,25 +171,21 @@ impl Tracker {
                 t.smooth_feat.as_ref().or(t.curr_feat.as_ref()),
                 &d.curr_feat,
             );
-            let mut cost = match (self.reid.is_some(), feats) {
+            let mut cost = match (has_reid, feats) {
                 (true, (Some(a), Some(b))) => {
                     c.iou_weight * hmiou + c.reid_weight * (1.0 - dot(a, b)).clamp(0.0, 1.0)
                 }
                 _ => hmiou,
             };
             cost += c.conf_weight * (2.0f32.mul_add(t.score, -t.prev_score) - d.score).abs();
-            if iou > 0.1 {
-                let dirs = corner_directions(&b, &t.history_box(self.frame_id, DELTA_T));
-                let angle: f32 = t
-                    .corner_velocity
-                    .iter()
-                    .zip(dirs)
-                    .map(|(v, d)| v[0].mul_add(d[0], v[1] * d[1]).clamp(-1.0, 1.0).acos())
-                    .sum();
-                cost += c.angle_weight * angle / 4.0 / std::f32::consts::PI * d.score;
-            } else {
-                cost = 1.0;
-            }
+            let dirs = corner_directions(&b, &hist);
+            let angle: f32 = t
+                .corner_velocity
+                .iter()
+                .zip(dirs)
+                .map(|(v, d)| v[0].mul_add(d[0], v[1] * d[1]).clamp(-1.0, 1.0).acos())
+                .sum();
+            cost += c.angle_weight * angle / 4.0 / std::f32::consts::PI * d.score;
             f64::from(cost.clamp(0.0, 1.0))
         })
     }
@@ -162,16 +198,22 @@ impl Tracker {
             .iter()
             .map(|&d| all[d].score > c.new_track_thresh)
             .collect();
-        let iou = |a: usize, b: usize| calculate_iou(&all[a].xyxy(), &all[b].xyxy());
-        for (ok, &d) in allow.iter_mut().zip(dets) {
-            *ok &= active.iter().all(|&t| iou(d, t) <= c.tai_thr);
+        let active_boxes: Vec<[f32; 4]> = active.iter().map(|&t| all[t].xyxy()).collect();
+        let det_boxes: Vec<[f32; 4]> = dets.iter().map(|&d| all[d].xyxy()).collect();
+        for (ok, b) in allow.iter_mut().zip(&det_boxes) {
+            if *ok {
+                *ok = active_boxes
+                    .iter()
+                    .all(|a| calculate_iou(b, a) <= c.tai_thr);
+            }
         }
         let mut order: Vec<usize> = (0..dets.len()).collect();
         order.sort_by(|&a, &b| all[dets[a]].score.total_cmp(&all[dets[b]].score));
         for &i in order.iter().rev() {
             if allow[i] {
-                for j in (0..dets.len()).filter(|&j| j != i) {
-                    if iou(dets[i], dets[j]) > c.tai_thr {
+                for j in 0..dets.len() {
+                    if j != i && allow[j] && calculate_iou(&det_boxes[i], &det_boxes[j]) > c.tai_thr
+                    {
                         allow[j] = false;
                     }
                 }
@@ -188,9 +230,9 @@ impl Tracker {
         (n_h, n_low): (usize, usize),
         warp: Option<Warp>,
     ) {
-        let c = self.config.clone();
-        let (frame, step) = (self.frame_id, f64::from(c.reduce_step));
         let (mut all, n_t, n_l) = self.arena(dets);
+        let c = &self.config;
+        let (frame, step) = (self.frame_id, f64::from(c.reduce_step));
         let dets: Vec<usize> = (n_t + n_l..all.len()).collect();
         let unconfirmed: Vec<usize> = (0..n_t)
             .filter(|&i| all[i].state != State::Tracked)
@@ -215,7 +257,7 @@ impl Tracker {
             cost.slice_mut(s![.., cols])
                 .mapv_inplace(|v| (v + f64::from(penalty)).clamp(0.0, 1.0));
         }
-        let (matches, u_pool, u_dets) = iterative_assign(cost, f64::from(c.match_thresh), step);
+        let (matches, u_pool, u_dets) = iterative_assign(&cost, f64::from(c.match_thresh), step);
         for (t, d) in matches {
             let (track, det) = pair(&mut all, pool[t], dets[d]);
             let reactivate = track.state != State::Tracked;
@@ -242,7 +284,7 @@ impl Tracker {
             .collect();
         let cost = self.tt_cost(&all, &unconfirmed, &left);
         let (matches, u_unconfirmed, u_left) =
-            iterative_assign(cost, f64::from(c.match_thresh), step);
+            iterative_assign(&cost, f64::from(c.match_thresh), step);
         for (t, d) in matches {
             let (track, det) = pair(&mut all, unconfirmed[t], left[d]);
             track.tt_update(det, frame, c.min_track_len, false);
@@ -255,13 +297,11 @@ impl Tracker {
 
         // Optionally rebind long-lost tracks with a looser threshold.
         if c.lost_match_thr > 0.0 {
-            let still_lost: Vec<usize> = pool
-                .iter()
-                .copied()
-                .filter(|i| all[*i].state == State::Lost && !lost.contains(i))
+            let still_lost: Vec<usize> = (n_t..n_t + n_l)
+                .filter(|&i| all[i].state == State::Lost)
                 .collect();
             let cost = self.tt_cost(&all, &still_lost, &left);
-            let (matches, _, u_left) = iterative_assign(cost, f64::from(c.lost_match_thr), step);
+            let (matches, _, u_left) = iterative_assign(&cost, f64::from(c.lost_match_thr), step);
             for (t, d) in matches {
                 let (track, det) = pair(&mut all, still_lost[t], left[d]);
                 track.tt_update(det, frame, c.min_track_len, true);
@@ -274,11 +314,13 @@ impl Tracker {
             .filter(|&i| all[i].state == State::Tracked)
             .chain(activated.iter().copied())
             .collect();
-        for (d, ok) in left.iter().zip(self.track_aware(&all, &active, &left)) {
+        let allow = self.track_aware(&all, &active, &left);
+        let min_track_len = self.config.min_track_len;
+        for (&d, ok) in left.iter().zip(allow) {
             if ok {
-                let id = self.next_id();
-                all[*d].tt_activate(id, frame, c.min_track_len);
-                activated.push(*d);
+                self.last_id += 1;
+                all[d].tt_activate(self.last_id, frame, min_track_len);
+                activated.push(d);
             }
         }
         self.merge(all, n_t, n_l, (activated, refind, lost));
