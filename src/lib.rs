@@ -25,7 +25,10 @@
 //! - **Supported Models** - `YOLO26`, `YOLO11`, and `YOLOv8` (including YOLO26 end-to-end NMS-free exports), plus `RT-DETR` for detection
 //! - **All Tasks** - [Detection](https://docs.ultralytics.com/tasks/detect), [segmentation](https://docs.ultralytics.com/tasks/segment), [semantic segmentation](https://docs.ultralytics.com/tasks/semantic) and [depth estimation](https://docs.ultralytics.com/tasks/depth) (both YOLO26 only), [classification](https://docs.ultralytics.com/tasks/classify), [pose estimation](https://docs.ultralytics.com/tasks/pose), and [OBB](https://docs.ultralytics.com/tasks/obb)
 //! - **Ultralytics API** - Results API for easy migration
-//! - **Multiple Backends** - CPU, CUDA, `TensorRT`, `CoreML`, `OpenVINO`, and more
+//! - **Multiple Backends** - CPU, CUDA, `TensorRT`, `CoreML`, `OpenVINO` (ONNX Runtime EP and native `OpenVINO` IR `.xml` via `openvino-native`), and more
+//! - **Object Tracking** - `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, and `TrackTrack` (default) with camera motion compensation and `ReID` (`track` feature)
+//! - **Scene Text OCR** - `YOLO26-Text` detection with `PaddleOCR` recognition (`--ocr`, [`ocr::TextRecognizer`])
+//! - **Tiled Inference** - Overlapping-window inference for large images and small objects (`--tile`, [`InferenceConfig::with_tile`])
 //! - **Multiple Sources** - Images, directories, glob patterns, video, webcam, streams
 //!
 //! ## Installation
@@ -132,7 +135,7 @@
 //!
 //! | Option | Short | Description | Default |
 //! |--------|-------|-------------|---------|
-//! | `--model` | `-m` | Path to ONNX model file; auto-downloaded if a known YOLO26/YOLO11/YOLOv8 name | `yolo26n.onnx` |
+//! | `--model` | `-m` | Path to ONNX model file, or `OpenVINO` `.xml` file or export folder; auto-downloaded if a known YOLO26/YOLO11/YOLOv8 name | `yolo26n.onnx` |
 //! | `--task` | | Task type (`detect`, `segment`, `semantic`\*, `depth`\*, `classify`, `pose`, `obb`); selects nano model when `--model` is omitted | `detect` |
 //! | `--source` | `-s` | Input source (image, directory, glob, video, webcam index, or URL) | Task-dependent sample assets |
 //! | `--conf` | | Confidence threshold | `0.25` (`0.1` for `track`) |
@@ -143,7 +146,7 @@
 //! | `--tile [<TILE>]` | | Tile size for overlapping-window inference; bare `--tile` uses `--imgsz` | off |
 //! | `--tile-overlap` | | Fraction of each tile shared with its neighbor | `0.2` |
 //! | `--retina-masks [<BOOL>]` | | Build segmentation masks at the original image size instead of the inference size | `true` |
-//! | `--ocr [<RECOGNIZER>]` | | Read the text in each box, oriented box or mask with `PaddleOCR`; bare `--ocr` uses PP-OCRv6, or name a PP-OCRv5 language model like `korean_PP-OCRv5_mobile_rec`; without `--model` this runs `yolo26n-text.onnx` | off |
+//! | `--ocr [<RECOGNIZER>]` | | Read the text in each box, oriented box or mask with `PaddleOCR`; bare `--ocr` uses PP-OCRv6, or name a PP-OCRv5 language model like `korean_PP-OCRv5_mobile_rec`; without `--model` this runs `yolo26n-text.onnx`\* | off |
 //! | `--batch` | | Batch size for inference | `1` |
 //! | `--quantize` | | Inference precision (`8`, `16`, `32`, `int8`, `fp16`, `fp32`, `w8a8`, `w16a16`, `w32a32`, `w8a16`, or `w8a32`) | Model precision |
 //! | `--save [<BOOL>]` | | Save annotated results to runs/\<task\>/predict | `true` |
@@ -168,7 +171,7 @@
 //! On CPU, ONNX Runtime widens an FP16 ONNX graph to FP32 weights while building the
 //! session, so FP16 exports run at FP32 speed. The source file is never modified.
 //!
-//! \* `semantic` (semantic segmentation) and `depth` (depth estimation) are YOLO26-only.
+//! \* `semantic` (semantic segmentation), `depth` (depth estimation), and the `-text` scene text detectors (used by `--ocr`) are YOLO26-only.
 //!
 //! ## Task-Specific Examples
 //!
@@ -311,6 +314,9 @@
 //! On aarch64 Linux only the CUDA 13, `TensorRT` and NVRTX builds are published; see the
 //! [DGX Spark guide](crate::dgx_guide).
 //!
+//! For native `OpenVINO` IR (`.xml` + `.bin`) models on Intel CPUs, GPUs, and NPUs, see the
+//! [`OpenVINO` guide](crate::openvino_guide).
+//!
 //! Enable hardware acceleration with Cargo features:
 //!
 //! ```bash
@@ -339,13 +345,13 @@
 //!
 //! The [`Results`] struct provides access to inference outputs:
 //!
-//! - [`Boxes`] - Bounding boxes with `xyxy()`, `xywh()`, `xyxyn()`, `xywhn()`, `conf()`, `cls()` methods
+//! - [`Boxes`] - Bounding boxes with `xyxy()`, `xywh()`, `xyxyn()`, `xywhn()`, `conf()`, `cls()`, `id()`, `is_track()` methods
 //! - [`Masks`] - Segmentation masks with `data`, `orig_shape` fields and `xy()`, `xyn()` outlines
 //! - [`SemanticMask`] - Per-pixel class map with `class_ids()`, `classes_present()` methods
 //! - [`DepthMap`] - Per-pixel depth map with `min_depth()`, `max_depth()`, `colorize(colormap, viz)` methods
-//! - [`Probs`] - Classification probabilities with `top1()`, `top5()`, `top1conf()`, `top5conf()` methods
+//! - [`Probs`] - Classification probabilities with `top1()`, `top5()`, `top_k()`, `top1conf()`, `top5conf()` methods
 //! - [`Keypoints`] - Pose keypoints with `xy()`, `xyn()`, `conf()` methods
-//! - [`Obb`] - Oriented bounding boxes with `xyxyxyxy()`, `xywhr()`, `conf()`, `cls()` methods
+//! - [`Obb`] - Oriented bounding boxes with `xyxyxyxy()`, `xywhr()`, `xyxy()`, `conf()`, `cls()`, `id()` methods
 //! - [`Speed`] - Per-stage timings with a `total()` method
 //!
 //! ## Module Overview
@@ -354,10 +360,18 @@
 //! |--------|-------------|
 //! | [`model`] | Core [`YOLOModel`] for loading models and running inference |
 //! | [`ocr`] | Scene text OCR: `PaddleOCR` recognition of YOLO26-Text detections ([`ocr::TextRecognizer`]) |
+//! | `tracker` | Multi-object tracking: `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack` (`track` feature) |
 //! | [`results`] | Output types ([`Results`], [`Boxes`], [`Masks`], etc.) |
 //! | [`inference`] | [`InferenceConfig`] for customizing inference settings |
+//! | [`device`] | Compute device selection ([`Device`]) |
 //! | [`source`] | Input source handling ([`Source`], [`SourceIterator`]) |
+//! | [`batch`] | Batch processing pipeline across input sources |
 //! | [`task`] | YOLO task types ([`Task`]: Detect, Segment, Semantic, Depth, Classify, Pose, Obb) |
+//! | [`annotate`] | Image annotation for detections, masks, keypoints, semantic maps, depth maps, and OCR text (`annotate` feature) |
+//! | [`visualizer`] | Color palettes, colormaps, pose skeleton, and real-time window display (`visualize` feature) |
+//! | [`io`] | Result saving for annotated images and video encoding |
+//! | [`download`] | Automatic model and sample asset downloads |
+//! | [`cli`] | Command-line interface argument parsing and command execution |
 //! | [`mod@error`] | Error types ([`InferenceError`], [`Result`]) |
 //! | [`preprocessing`] | Image preprocessing utilities |
 //! | [`postprocessing`] | Post-processing for all tasks (NMS/decode for detection; argmax for semantic segmentation; letterbox-crop resize for depth) |

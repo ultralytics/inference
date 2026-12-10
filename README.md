@@ -315,7 +315,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 
 | Option                    | Short | Description                                                                                                                                                                                           | Default                                                                      |
 | ------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `--model`                 | `-m`  | Path to ONNX model file; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                                                                         | `yolo26n.onnx`                                                               |
+| `--model`                 | `-m`  | Path to ONNX model file, or OpenVINO `.xml` file or export folder; auto-downloaded if a known YOLOv8/YOLO11/YOLO26 name                                                                               | `yolo26n.onnx`                                                               |
 | `--task`                  |       | Task type (`detect`, `segment`, `semantic`\*, `depth`\*, `classify`, `pose`, `obb`); selects nano model when `--model` is omitted                                                                     | `detect`                                                                     |
 | `--source`                | `-s`  | Input source (image, directory, glob, video, webcam index, or URL)                                                                                                                                    | Task-dependent Ultralytics URL assets                                        |
 | `--conf`                  |       | Confidence threshold                                                                                                                                                                                  | `0.25` (`0.1` for `track`)                                                   |
@@ -861,6 +861,13 @@ One of the key benefits of this library is a Rust/ONNX Runtime stack with no PyT
 | ------------- | ---------------------------------- |
 | `minifb`      | Window creation and buffer display |
 | `ffmpeg-next` | Video decoding/encoding (ffmpeg)   |
+
+### Optional Dependencies (for Hardware Acceleration)
+
+| Crate      | Feature           | Purpose                                                       |
+| ---------- | ----------------- | ------------------------------------------------------------- |
+| `cudarc`   | `cuda-preprocess` | CUDA driver/NVRTC bindings for fused GPU preprocessing        |
+| `openvino` | `openvino-native` | Runtime-linked OpenVINO C API bindings for native IR (`.xml`) |
 
 ### Video Support (FFmpeg)
 

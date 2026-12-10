@@ -310,7 +310,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 
 | 选项                      | 简写 | 说明                                                                                                                                                                  | 默认值                                                          |
 | ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `--model`                 | `-m` | ONNX 模型文件路径；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                                                       | `yolo26n.onnx`                                                  |
+| `--model`                 | `-m` | ONNX 模型文件路径，或 OpenVINO `.xml` 文件或导出文件夹；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                  | `yolo26n.onnx`                                                  |
 | `--task`                  |      | 任务类型（`detect`、`segment`、`semantic`\*、`depth`\*、`classify`、`pose`、`obb`）；省略 `--model` 时选择 nano 模型                                                  | `detect`                                                        |
 | `--source`                | `-s` | 输入源（图片、目录、glob、视频、摄像头索引或 URL）                                                                                                                    | 与任务相关的 Ultralytics URL 资源                               |
 | `--conf`                  |      | 置信度阈值                                                                                                                                                            | `0.25`（`track` 为 `0.1`）                                      |
@@ -788,7 +788,7 @@ ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --
 [`ort-web`](https://ort.pyke.io/backends/web) 桥接），`.tflite` 模型使用
 [**LiteRT.js**](https://developers.google.com/edge/litert/web)。
 
-它以 [`@ultralytics/yolo`](web/README.md) npm 包形式发布：
+它以 [`@ultralytics/yolo`](web/README.zh-CN.md) npm 包形式发布：
 
 ```ts
 import { YOLO } from "@ultralytics/yolo";
@@ -811,10 +811,10 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 加载的模型。LiteRT.js（Google 的 Web 版 LiteRT）是可选项，且在 WebGPU 上
 **比 ONNX Runtime Web 快 1.2 至 1.5 倍**：将 `YOLO.load` 指向 Ultralytics 导出的 `.tflite`
 模型，并在安装本包的同时执行 `npm install @litertjs/core` 即可。详见
-[LiteRT.js 章节](web/README.md#-litertjs-backend)。
+[LiteRT.js 章节](web/README.zh-CN.md#-litertjs-后端)。
 
 浏览器绑定位于 [`crates/web`](crates/web)（`ultralytics-inference-web` cdylib），
-JS/TS 封装与构建说明见 [`web/`](web/README.md)。需要支持 WebGPU 的浏览器以及安全
+JS/TS 封装与构建说明见 [`web/`](web/README.zh-CN.md)。需要支持 WebGPU 的浏览器以及安全
 上下文（`https`/`localhost`）。
 
 ## 📦 依赖
@@ -848,6 +848,13 @@ JS/TS 封装与构建说明见 [`web/`](web/README.md)。需要支持 WebGPU 的
 | ------------- | ----------------------- |
 | `minifb`      | 窗口创建和缓冲区显示    |
 | `ffmpeg-next` | 视频解码/编码（ffmpeg） |
+
+### 可选依赖（用于硬件加速）
+
+| Crate      | Feature           | 用途                                               |
+| ---------- | ----------------- | -------------------------------------------------- |
+| `cudarc`   | `cuda-preprocess` | 用于融合 GPU 预处理的 CUDA 驱动 / NVRTC 绑定       |
+| `openvino` | `openvino-native` | 用于原生 OpenVINO IR（`.xml`）的运行时动态链接绑定 |
 
 ### 视频支持（FFmpeg）
 
