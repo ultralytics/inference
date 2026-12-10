@@ -184,6 +184,27 @@ impl DepthMap {
         }
     }
 
+    /// Build a per-pixel colorizer for `colormap` and normalization `viz`, or `None` when
+    /// `Disparity` finds no valid (`> 0`) pixels (every pixel colorizes to black).
+    pub(crate) fn colorizer(&self, colormap: Colormap, viz: DepthViz) -> Option<DepthColorizer> {
+        let (lo, inv, disparity) = match viz {
+            DepthViz::Metric => {
+                let (vmin, vmax) = self.value_range();
+                (vmin, 1.0 / (vmax - vmin), false)
+            }
+            DepthViz::Disparity => {
+                let (lo, hi) = disparity_percentiles(&self.data)?;
+                (lo, 1.0 / (hi - lo).max(1e-6), true)
+            }
+        };
+        Some(DepthColorizer {
+            lo,
+            inv,
+            disparity,
+            colormap,
+        })
+    }
+
     /// Colorize into row-major RGB (`H*W` entries), invalid (`<= 0`) pixels black.
     ///
     /// Uses `colormap` and normalization `viz`; shared by the native and web depth renderers.
@@ -194,58 +215,48 @@ impl DepthMap {
     pub fn colorize(&self, colormap: Colormap, viz: DepthViz) -> Vec<[u8; 3]> {
         let data = &self.data;
         let black = [0u8; 3];
-        // Per-viz normalization bounds: `Metric` maps depth directly over its valid min/max;
-        // `Disparity` maps inverse depth over its 2-98 percentile. Both then share the same
-        // per-pixel mapping below (invalid pixels black, everything else clamped to `[0, 1]`).
-        let (lo, inv, disparity) = match viz {
-            DepthViz::Metric => {
-                let (vmin, vmax) = self.value_range();
-                (vmin, 1.0 / (vmax - vmin), false)
-            }
-            DepthViz::Disparity => {
-                let Some((lo, hi)) = disparity_percentiles(data) else {
-                    return vec![black; data.len()];
-                };
-                (lo, 1.0 / (hi - lo).max(1e-6), true)
-            }
+        let Some(colorizer) = self.colorizer(colormap, viz) else {
+            return vec![black; data.len()];
         };
         // Per-pixel colormap sampling over a full frame (590k pixels at 768x768), so it is
         // worth spreading across cores; `crate::parallel` is sequential on wasm.
         let Some(src) = data.as_slice() else {
             // Non-contiguous storage cannot be chunked; fall back to the sequential map.
-            return data
-                .iter()
-                .map(|&d| Self::pixel(d, lo, inv, disparity, colormap, black))
-                .collect();
+            return data.iter().map(|&d| colorizer.sample(d)).collect();
         };
         let mut out = vec![black; src.len()];
         out.par_chunks_mut(COLORIZE_CHUNK)
             .enumerate()
             .for_each(|(c, dst)| {
                 let base = c * COLORIZE_CHUNK;
-                for (k, px) in dst.iter_mut().enumerate() {
-                    *px = Self::pixel(src[base + k], lo, inv, disparity, colormap, black);
+                for (px, &d) in dst.iter_mut().zip(&src[base..]) {
+                    *px = colorizer.sample(d);
                 }
             });
         out
     }
+}
 
-    /// Map one depth sample to its color: invalid (non-positive) pixels stay `black`,
+/// Per-pixel depth colorizer produced by [`DepthMap::colorizer`].
+#[derive(Clone, Copy)]
+pub(crate) struct DepthColorizer {
+    lo: f32,
+    inv: f32,
+    disparity: bool,
+    colormap: Colormap,
+}
+
+impl DepthColorizer {
+    /// Map one depth sample to its RGB color: invalid (non-positive) pixels return black,
     /// everything else is normalized into `[0, 1]` and sampled from `colormap`.
     #[inline]
-    fn pixel(
-        d: f32,
-        lo: f32,
-        inv: f32,
-        disparity: bool,
-        colormap: Colormap,
-        black: [u8; 3],
-    ) -> [u8; 3] {
+    pub(crate) fn sample(self, d: f32) -> [u8; 3] {
         if d > 0.0 {
-            let v = if disparity { 1.0 / d } else { d };
-            colormap.sample(((v - lo) * inv).clamp(0.0, 1.0))
+            let v = if self.disparity { 1.0 / d } else { d };
+            self.colormap
+                .sample(((v - self.lo) * self.inv).clamp(0.0, 1.0))
         } else {
-            black
+            [0, 0, 0]
         }
     }
 }

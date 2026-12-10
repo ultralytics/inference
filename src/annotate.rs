@@ -153,23 +153,85 @@ fn font_bytes(unicode: bool) -> Option<&'static [u8]> {
     Some(bytes.get_or_init(|| data))
 }
 
-/// The label font, Arial Unicode for non-ASCII text: at the TrueType size `em` when given, as
-/// Ultralytics draws with PIL (`PxScale` is the line height, not the em), or else sized to match
-/// the `OpenCV` text of line width `lw`. `None` while the font is not available.
+/// Process-wide parsed `harfrust::Font` for Arial or Arial Unicode, built once from `data`.
+fn font_face(unicode: bool, data: &'static [u8]) -> Option<&'static harfrust::Font> {
+    static ARIAL: OnceLock<harfrust::Font> = OnceLock::new();
+    static ARIAL_UNICODE: OnceLock<harfrust::Font> = OnceLock::new();
+    let cell = if unicode { &ARIAL_UNICODE } else { &ARIAL };
+    if let Some(face) = cell.get() {
+        return Some(face);
+    }
+    let face = harfrust::Font::new(data, 0)?;
+    Some(cell.get_or_init(|| face))
+}
+
+/// Maximum rasterized glyph entries kept per font in the thread-local cache.
+const MAX_GLYPH_CACHE: usize = 4096;
+
+/// Parsed font state, shaping scratch space, and rasterized glyphs reused across frames on one
+/// thread.
+struct CachedFont {
+    glyphs: FontRef<'static>,
+    face: &'static harfrust::Font,
+    shaper: ShaperFont<'static, 'static>,
+    plans: Vec<ShapePlan>,
+    buffer: Buffer,
+    raster: GlyphCache,
+}
+
+impl CachedFont {
+    fn load(unicode: bool) -> Option<Self> {
+        let data = font_bytes(unicode)?;
+        let glyphs = FontRef::try_from_slice(data).ok()?;
+        let face = font_face(unicode, data)?;
+        Some(Self {
+            glyphs,
+            face,
+            shaper: ShaperFont::new(face),
+            plans: Vec::new(),
+            buffer: Buffer::new(),
+            raster: GlyphCache::new(),
+        })
+    }
+}
+
+thread_local! {
+    /// Per-thread font shaping and glyph rasterization state: `[Arial, Arial Unicode]`.
+    static FONT_CACHE: RefCell<[Option<CachedFont>; 2]> = const { RefCell::new([None, None]) };
+}
+
+/// Borrow the cached label font (Arial Unicode for non-ASCII text) at the TrueType size `em` when
+/// given, as Ultralytics draws with PIL (`PxScale` is the line height, not the em), or else sized
+/// to match the `OpenCV` text of line width `lw`. Passes `None` without loading when `load` is
+/// false, or while the font is not available.
 #[allow(clippy::cast_precision_loss)]
-fn label_font(unicode: bool, em: Option<f32>, lw: i32) -> Option<LabelFont> {
-    let data = font_bytes(unicode)?;
-    let glyphs = FontRef::try_from_slice(data).ok()?;
-    let scale = match em {
-        Some(em) => em * glyphs.height_unscaled() / glyphs.units_per_em()?,
-        None => 10.5 * lw as f32,
-    };
-    Some(LabelFont {
-        glyphs,
-        face: harfrust::Font::new(data, 0)?,
-        plans: RefCell::default(),
-        scale: PxScale::from(scale),
-        pil: em.is_some(),
+fn with_label_font<R>(
+    load: bool,
+    unicode: bool,
+    em: Option<f32>,
+    lw: i32,
+    f: impl FnOnce(Option<&mut LabelFont<'_>>) -> R,
+) -> R {
+    if !load {
+        return f(None);
+    }
+    FONT_CACHE.with_borrow_mut(|slots| {
+        let slot = &mut slots[usize::from(unicode)];
+        if slot.is_none() {
+            *slot = CachedFont::load(unicode);
+        }
+        let mut font = slot.as_mut().and_then(|cache| {
+            let scale = match em {
+                Some(em) => em * cache.glyphs.height_unscaled() / cache.glyphs.units_per_em()?,
+                None => 10.5 * lw as f32,
+            };
+            Some(LabelFont {
+                cache,
+                scale: PxScale::from(scale),
+                pil: em.is_some(),
+            })
+        });
+        f(font.as_mut())
     })
 }
 
@@ -274,19 +336,20 @@ pub fn annotate_image_with_options(
     let box_labels = options.show_boxes
         && (options.show_labels || options.show_conf)
         && (result.boxes.is_some() || result.obb.is_some());
-    let unicode =
-        (box_labels || result.probs.is_some()) && result.names.values().any(|n| !n.is_ascii());
+    let need_font = box_labels || result.probs.is_some();
+    let unicode = need_font && result.names.values().any(|n| !n.is_ascii());
     // Like Ultralytics, classification and non-ASCII names use a TrueType font at 3.5% of the mean
     // side (PIL sizes are em sizes, `PxScale` is the line height), and other box labels are sized
     // to match the OpenCV Hershey text of the line width.
     let pil = unicode || result.probs.is_some();
     let em = (side / 2.0 * 0.035).round_ties_even().max(12.0) as f32;
-    let font = label_font(unicode, pil.then_some(em), lw);
 
     draw_semantic_mask(&mut img, result);
-    draw_detection(&mut img, result, font.as_ref(), options, lw);
-    draw_pose(&mut img, result, options, lw);
-    draw_classification(&mut img, result, font.as_ref(), options.top_k);
+    with_label_font(need_font, unicode, pil.then_some(em), lw, |mut font| {
+        draw_detection(&mut img, result, font.as_deref_mut(), options, lw);
+        draw_pose(&mut img, result, options, lw);
+        draw_classification(&mut img, result, font, options.top_k);
+    });
 
     draw_depth_map(
         &mut img,
@@ -303,7 +366,7 @@ pub fn annotate_image_with_options(
 /// (`(1 - alpha) * image + alpha * depth`): `1.0` is the full colorized map, lower blends.
 ///
 /// No-op when the result carries no depth map or the map's resolution disagrees with the
-/// image. Colorization (`colormap` + normalization `viz`) is delegated to
+/// image. Colorization (`colormap` + normalization `viz`) uses the same mapping as
 /// [`DepthMap::colorize`](crate::results::DepthMap::colorize).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn draw_depth_map(
@@ -322,21 +385,25 @@ fn draw_depth_map(
         return;
     }
     let alpha = alpha.clamp(0.0, 1.0);
-    // `colorize` returns row-major RGB, the same order the sample buffer walks. Blending a
-    // full frame is per-pixel independent, so it splits across cores like the colorize
-    // itself; `crate::parallel` is sequential on wasm.
-    let heat = depth.colorize(colormap, viz);
+    let inv_alpha = 1.0 - alpha;
+    let colorizer = depth.colorizer(colormap, viz);
+    let data = depth.data.as_standard_layout();
+    let src = data.as_slice().expect("standard layout is contiguous");
+    // Fuse colorization and blending into one pass over pixel chunks so no full-frame RGB buffer
+    // is allocated; `crate::parallel` is sequential on wasm.
     img.as_flat_samples_mut()
         .samples
         .par_chunks_mut(BLEND_CHUNK * 3)
         .enumerate()
         .for_each(|(c, dst)| {
-            for (k, channel) in dst.iter_mut().enumerate() {
-                let i = c * BLEND_CHUNK * 3 + k;
-                let h = heat[i / 3][i % 3];
-                *channel = f32::from(*channel)
-                    .mul_add(1.0 - alpha, f32::from(h) * alpha)
-                    .round() as u8;
+            let depth_chunk = &src[c * BLEND_CHUNK..];
+            for (px, &d) in dst.as_chunks_mut::<3>().0.iter_mut().zip(depth_chunk) {
+                let h = colorizer.map_or([0, 0, 0], |col| col.sample(d));
+                for (channel, h) in px.iter_mut().zip(h) {
+                    *channel = f32::from(*channel)
+                        .mul_add(inv_alpha, f32::from(h) * alpha)
+                        .round() as u8;
+                }
             }
         });
 }
@@ -449,12 +516,9 @@ fn draw_semantic_mask(img: &mut image::RgbImage, result: &Results) {
         });
 }
 
-/// The label font: `harfrust` shapes text with it, reusing a plan per direction and script, and
-/// `ab_glyph` draws the shaped glyphs.
-struct LabelFont {
-    glyphs: FontRef<'static>,
-    face: harfrust::Font,
-    plans: RefCell<Vec<ShapePlan>>,
+/// The label font sized for one frame, borrowing the thread-local cached shaping and glyph state.
+struct LabelFont<'a> {
+    cache: &'a mut CachedFont,
     /// Text size.
     scale: PxScale,
     /// Size labels by their text like Ultralytics PIL text, instead of like its `OpenCV` text.
@@ -504,29 +568,37 @@ fn runs(text: &str) -> Vec<(Range<usize>, Direction, Option<Script>)> {
 /// Shape `text` and lay it out from left to right: each glyph with its pen position in pixels,
 /// and the advance width of the label. Each run is shaped in logical order with the text around
 /// it as context, which joins Arabic letters, places marks and mirrors brackets.
-fn layout(font: &LabelFont, scale: PxScale, text: &str) -> (Vec<(GlyphId, f64, f64)>, f64) {
+fn layout(font: &mut CachedFont, scale: PxScale, text: &str) -> (Vec<(GlyphId, f64, f64)>, f64) {
     let px = f64::from(font.glyphs.as_scaled(scale).h_scale_factor());
-    let shaper = ShaperFont::new(&font.face);
-    let mut buffer = Buffer::new();
     let mut glyphs = Vec::new();
     let mut caret = 0.0;
     for (range, direction, script) in runs(text) {
-        buffer.clear();
-        buffer.push_str(&text[range.clone()]);
-        buffer.set_pre_context(&text[..range.start]);
-        buffer.set_post_context(&text[range.end..]);
-        buffer.set_direction(direction);
-        buffer.set_script(script);
-        let key = ShapePlanKey::new(&font.face, script, direction);
-        let mut plans = font.plans.borrow_mut();
-        if !plans.iter().any(|plan| key.matches(plan)) {
-            plans.push(ShapePlan::new(&font.face, direction, script, None, &[]));
-        }
-        let options = ShapeOptions::new().plan(plans.iter().find(|plan| key.matches(plan)));
-        if harfrust::shape(&shaper, &mut buffer, options).is_err() {
+        font.buffer.clear();
+        font.buffer.push_str(&text[range.clone()]);
+        font.buffer.set_pre_context(&text[..range.start]);
+        font.buffer.set_post_context(&text[range.end..]);
+        font.buffer.set_direction(direction);
+        font.buffer.set_script(script);
+        let key = ShapePlanKey::new(font.face, script, direction);
+        let plan_idx = font
+            .plans
+            .iter()
+            .position(|plan| key.matches(plan))
+            .unwrap_or_else(|| {
+                font.plans
+                    .push(ShapePlan::new(font.face, direction, script, None, &[]));
+                font.plans.len() - 1
+            });
+        let options = ShapeOptions::new().plan(Some(&font.plans[plan_idx]));
+        if harfrust::shape(&font.shaper, &mut font.buffer, options).is_err() {
             continue;
         }
-        for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+        for (info, pos) in font
+            .buffer
+            .glyph_infos()
+            .iter()
+            .zip(font.buffer.glyph_positions())
+        {
             if let Ok(id) = u16::try_from(info.glyph_id) {
                 let (dx, dy) = (f64::from(pos.x_offset), f64::from(pos.y_offset));
                 glyphs.push((GlyphId(id), dx.mul_add(px, caret), -dy * px));
@@ -537,13 +609,13 @@ fn layout(font: &LabelFont, scale: PxScale, text: &str) -> (Vec<(GlyphId, f64, f
     (glyphs, caret)
 }
 
-/// Glyph coverage rasterized once per frame, keyed by glyph, font size and the glyph's offset in
-/// its label: labels such as `person 0.87` and `person 0.86` share every glyph but the last.
+/// Rasterized glyph coverage cached by glyph, font size and the glyph's offset in its label:
+/// labels such as `person 0.87` and `person 0.86` share every glyph but the last.
 type GlyphCache = HashMap<(u16, u32, u32, u32), Option<(i32, i32, usize, Vec<f32>)>>;
 
-/// Draw the `glyphs` of a [`layout`] at `(x, y)`, taking each glyph's coverage from `cache` when
-/// an earlier label already rasterized it. A `stroke` above 1 thickens the text by that many
-/// pixels, like `OpenCV` drawing its strokes thick, in one pass over the label.
+/// Draw the `glyphs` of a [`layout`] at `(x, y)`, taking each glyph's coverage from the font's
+/// cache when an earlier label already rasterized it. A `stroke` above 1 thickens the text by that
+/// many pixels, like `OpenCV` drawing its strokes thick, in one pass over the label.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -553,22 +625,27 @@ fn draw_text(
     img: &mut image::RgbImage,
     color: Rgb<u8>,
     (x, y): (i32, i32),
-    font: &LabelFont,
+    font: &mut LabelFont<'_>,
     glyphs: &[(GlyphId, f64, f64)],
-    cache: &mut GlyphCache,
     stroke: usize,
 ) {
     let scale = font.scale;
-    let ascent = font.glyphs.as_scaled(scale).ascent();
+    let CachedFont {
+        glyphs: ref face,
+        ref mut raster,
+        ..
+    } = *font.cache;
+    let ascent = face.as_scaled(scale).ascent();
+    if raster.len() >= MAX_GLYPH_CACHE {
+        raster.clear();
+    }
     let keys: Vec<_> = glyphs
         .iter()
         .map(|&(id, pen_x, pen_y)| {
             let at = point(pen_x as f32, pen_y as f32 + ascent);
             let key = (id.0, scale.y.to_bits(), at.x.to_bits(), at.y.to_bits());
-            cache.entry(key).or_insert_with(|| {
-                let outlined = font
-                    .glyphs
-                    .outline_glyph(id.with_scale_and_position(scale, at))?;
+            raster.entry(key).or_insert_with(|| {
+                let outlined = face.outline_glyph(id.with_scale_and_position(scale, at))?;
                 let bounds = outlined.px_bounds();
                 let cols = bounds.width() as usize;
                 let mut coverage = vec![0.0; cols * bounds.height() as usize];
@@ -583,7 +660,7 @@ fn draw_text(
             key
         })
         .collect();
-    let pieces: Vec<_> = keys.iter().filter_map(|key| cache[key].as_ref()).collect();
+    let pieces: Vec<_> = keys.iter().filter_map(|key| raster[key].as_ref()).collect();
     let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
         pieces.iter().map(|p| p.0).min(),
         pieces.iter().map(|p| p.1).min(),
@@ -642,13 +719,14 @@ fn draw_text(
 /// The width and height of a [`layout`] like the box PIL measures for text: its advance and its
 /// lowest glyph pixel below the top of the line.
 #[allow(clippy::cast_possible_truncation)]
-fn text_size(font: &LabelFont, glyphs: &[(GlyphId, f64, f64)], advance: f64) -> (i32, i32) {
-    let ascent = font.glyphs.as_scaled(font.scale).ascent();
+fn text_size(font: &LabelFont<'_>, glyphs: &[(GlyphId, f64, f64)], advance: f64) -> (i32, i32) {
+    let ascent = font.cache.glyphs.as_scaled(font.scale).ascent();
     let bottom = glyphs
         .iter()
         .filter_map(|&(id, x, y)| {
             let at = point(x as f32, y as f32 + ascent);
-            font.glyphs
+            font.cache
+                .glyphs
                 .outline_glyph(id.with_scale_and_position(font.scale, at))
         })
         .fold(0.0, |bottom, glyph| glyph.px_bounds().max.y.max(bottom));
@@ -660,14 +738,13 @@ fn text_size(font: &LabelFont, glyphs: &[(GlyphId, f64, f64)], advance: f64) -> 
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 fn draw_label(
     img: &mut image::RgbImage,
-    font: &LabelFont,
-    cache: &mut GlyphCache,
+    font: &mut LabelFont<'_>,
     label: &str,
     (color, text): (Rgb<u8>, Rgb<u8>),
     lw: i32,
     (x, y): (i32, i32),
 ) {
-    let (glyphs, advance) = layout(font, font.scale, label);
+    let (glyphs, advance) = layout(font.cache, font.scale, label);
     // OpenCV text of line width `lw` is `9 * lw` tall, and Ultralytics pads it by 3.
     let (w, h) = if font.pil {
         text_size(font, &glyphs, advance)
@@ -680,7 +757,7 @@ fn draw_label(
     draw_transparent_rect(img, x, top, w + 1, h + 1, color, 1.0);
     // PIL text hangs from the top of the box; OpenCV text sits on a baseline 2 px above the box
     // bottom, or 1 px when inside.
-    let ascent = font.glyphs.as_scaled(font.scale).ascent().round() as i32;
+    let ascent = font.cache.glyphs.as_scaled(font.scale).ascent().round() as i32;
     let text_y = match (font.pil, outside) {
         (true, _) => top,
         (false, true) => y - 2 - ascent,
@@ -693,7 +770,7 @@ fn draw_label(
     } else {
         usize::try_from((lw + 1) / 2).unwrap_or(1)
     };
-    draw_text(img, text, (x, text_y), font, &glyphs, cache, stroke);
+    draw_text(img, text, (x, text_y), font, &glyphs, stroke);
 }
 
 /// Draw instance masks, then boxes or oriented boxes with their labels like the Ultralytics
@@ -707,7 +784,7 @@ fn draw_label(
 fn draw_detection(
     img: &mut image::RgbImage,
     result: &Results,
-    font: Option<&LabelFont>,
+    mut font: Option<&mut LabelFont<'_>>,
     options: &AnnotateOptions,
     lw: i32,
 ) {
@@ -737,7 +814,6 @@ fn draw_detection(
         return;
     };
 
-    let mut cache = GlyphCache::new();
     for (corners, cls, conf, id) in shapes.into_iter().rev() {
         let class_id = cls as usize;
         let Color(r, g, b) = Color::for_class(&result.colors, class_id);
@@ -754,8 +830,7 @@ fn draw_detection(
         let colors = (color, Rgb([text.0, text.1, text.2]));
         draw_shape(
             img,
-            font,
-            &mut cache,
+            font.as_deref_mut(),
             &corners,
             label.as_deref(),
             colors,
@@ -769,8 +844,7 @@ fn draw_detection(
 #[allow(clippy::cast_possible_truncation)]
 fn draw_shape(
     img: &mut image::RgbImage,
-    font: Option<&LabelFont>,
-    cache: &mut GlyphCache,
+    font: Option<&mut LabelFont<'_>>,
     corners: &[[f32; 2]],
     label: Option<&str>,
     colors: (Rgb<u8>, Rgb<u8>),
@@ -782,7 +856,7 @@ fn draw_shape(
     }
     if let (Some(font), Some(label)) = (font, label) {
         let corner = |k: usize| points.iter().map(|p| p[k]).min().unwrap_or(0).max(0);
-        draw_label(img, font, cache, label, colors, lw, (corner(0), corner(1)));
+        draw_label(img, font, label, colors, lw, (corner(0), corner(1)));
     }
 }
 
@@ -806,30 +880,122 @@ pub fn annotate_texts(
     let lw = options
         .line_width
         .map_or(2, |lw| lw.min(i32::MAX as u32) as i32);
+    let colors = (Rgb([0, 255, 0]), Rgb([0, 0, 0]));
     // Python draws every label with PIL at 6 px per line width, at least 12, once any is
     // non-ASCII.
     let unicode = texts.iter().any(|t| !t.text.is_ascii());
-    let font = label_font(unicode, unicode.then_some((lw * 6).max(12) as f32), lw);
-    let mut cache = GlyphCache::new();
-    let colors = (Rgb([0, 255, 0]), Rgb([0, 0, 0]));
-    for t in texts {
-        let label = match (options.show_labels, options.show_conf) {
-            (true, true) => format!("{} {:.2}", t.text, t.confidence),
-            (true, false) => t.text.clone(),
-            (false, _) => String::new(),
-        };
-        let label = Some(label.as_str()).filter(|l| !l.is_empty());
-        draw_shape(
-            &mut img,
-            font.as_ref(),
-            &mut cache,
-            &t.polygon,
-            label,
-            colors,
-            lw,
-        );
-    }
+    let em = unicode.then_some((lw * 6).max(12) as f32);
+    with_label_font(
+        options.show_labels && !texts.is_empty(),
+        unicode,
+        em,
+        lw,
+        |mut font| {
+            for t in texts {
+                let label = match (options.show_labels, options.show_conf) {
+                    (true, true) => format!("{} {:.2}", t.text, t.confidence),
+                    (true, false) => t.text.clone(),
+                    (false, _) => String::new(),
+                };
+                let label = Some(label.as_str()).filter(|l| !l.is_empty());
+                draw_shape(&mut img, font.as_deref_mut(), &t.polygon, label, colors, lw);
+            }
+        },
+    );
     DynamicImage::ImageRgb8(img)
+}
+
+/// Record one mask covering `px`: keep the brightest per-channel class color and increment count.
+#[inline]
+fn mark_cover(px: &mut [u8; 4], color: Color) {
+    *px = [
+        px[0].max(color.0),
+        px[1].max(color.1),
+        px[2].max(color.2),
+        px[3].saturating_add(1),
+    ];
+}
+
+/// Rasterize input-size `mask_data` into `cover` (`height * width`) by cropping the letterbox
+/// content and scaling bilinearly in f32 like `PyTorch` `interpolate` (which can spill past the
+/// box). Crop geometry and bilinear taps are computed once across all `count` detections.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn cover_scaled_masks(
+    cover: &mut [[u8; 4]],
+    mask_data: &ndarray::ArrayView3<'_, f32>,
+    cls: &ndarray::ArrayView1<'_, f32>,
+    colors: &[Color],
+    count: usize,
+    (width, height): (u32, u32),
+) {
+    let (_, mh, mw) = mask_data.dim();
+    let w = width as usize;
+    let [left, top, nw, nh] = crate::postprocessing::content_crop(mh, mw, height, width);
+    let taps = |n: usize, out: u32| -> Vec<(usize, usize, f32)> {
+        let scale = n as f32 / out as f32;
+        (0..out)
+            .map(|i| {
+                let src = scale.mul_add(i as f32 + 0.5, -0.5).max(0.0);
+                let i0 = (src as usize).min(n - 1);
+                (i0, (i0 + 1).min(n - 1), (src - i0 as f32).clamp(0.0, 1.0))
+            })
+            .collect()
+    };
+    let (xs, ys) = (taps(nw, width), taps(nh, height));
+    // Taps only grow, so the pixels sampling `lo..=hi` are one run.
+    let run = |taps: &[(usize, usize, f32)], lo: usize, hi: usize| {
+        let a = taps.iter().position(|t| t.1 >= lo).unwrap_or(taps.len());
+        let b = taps.iter().rposition(|t| t.0 <= hi).map_or(0, |b| b + 1);
+        a..b.max(a)
+    };
+
+    for i in 0..count {
+        let color = Color::for_class(colors, cls[i] as usize);
+        let content = mask_data
+            .index_axis(ndarray::Axis(0), i)
+            .slice_move(ndarray::s![top..top + nh, left..left + nw]);
+        let mut bounds: Option<[usize; 4]> = None;
+        for (y, row) in content.rows().into_iter().enumerate() {
+            let s = row.to_slice().expect("standard layout row is contiguous");
+            if let Some(lo) = s.iter().position(|&v| v > 0.0) {
+                let hi = s[lo..]
+                    .iter()
+                    .rposition(|&v| v > 0.0)
+                    .map_or(lo, |r| lo + r);
+                bounds = Some(bounds.map_or([y, y, lo, hi], |[y0, _, x0, x1]| {
+                    [y0, y, x0.min(lo), x1.max(hi)]
+                }));
+            }
+        }
+        let Some([y_lo, y_hi, x_lo, x_hi]) = bounds else {
+            continue;
+        };
+        let (xr, yr) = (run(&xs, x_lo, x_hi), run(&ys, y_lo, y_hi));
+        for y in yr {
+            let (y0, y1, ly) = ys[y];
+            let inv_ly = 1.0 - ly;
+            let r0 = content
+                .row(y0)
+                .to_slice()
+                .expect("standard layout row is contiguous");
+            let r1 = content
+                .row(y1)
+                .to_slice()
+                .expect("standard layout row is contiguous");
+            let dst = &mut cover[y * w + xr.start..y * w + xr.end];
+            for (px, &(x0, x1, lx)) in dst.iter_mut().zip(&xs[xr.clone()]) {
+                let v0 = lx.mul_add(r0[x1], (1.0 - lx) * r0[x0]);
+                let v1 = lx.mul_add(r1[x1], (1.0 - lx) * r1[x0]);
+                if ly.mul_add(v1, inv_ly * v0) > 0.5 {
+                    mark_cover(px, color);
+                }
+            }
+        }
+    }
 }
 
 /// Blend the instance masks over `img` like the Ultralytics annotator: every mask covering a
@@ -845,49 +1011,50 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     let (Some(boxes), Some(masks)) = (result.boxes.as_ref(), result.masks.as_ref()) else {
         return;
     };
-    let count = boxes.len().min(masks.data.dim().0);
+    let (n_masks, mh, mw) = masks.data.dim();
+    let count = boxes.len().min(n_masks);
+    let (width, height) = img.dimensions();
     if count == 0 {
         return;
     }
-    let (width, height) = img.dimensions();
     let (xyxy, cls) = (boxes.xyxy(), boxes.cls());
     let w = width as usize;
+    let mask_data = masks.data.as_standard_layout();
 
     // Per pixel, the brightest class color of the masks covering it and how many cover it.
     let mut cover = vec![[0u8; 4]; w * height as usize];
-    for i in 0..count {
-        let color = Color::for_class(&result.colors, cls[i] as usize);
-
-        // Original-size masks only fill their box; input-size ones are scaled to the image
-        // first like the Ultralytics annotator, which can spill past the box.
-        let plane = masks.data.index_axis(ndarray::Axis(0), i);
-        let scaled;
-        let (region, [x, y]) = if plane.dim() == (height as usize, w) {
-            let side = |v: f32, n: u32| v.max(0.0).min(n as f32).ceil() as usize;
+    if (mh, mw) == (height as usize, w) {
+        // Original-size masks only fill their box.
+        let side = |v: f32, n: u32| v.max(0.0).min(n as f32).ceil() as usize;
+        for i in 0..count {
+            let color = Color::for_class(&result.colors, cls[i] as usize);
+            let plane = mask_data.index_axis(ndarray::Axis(0), i);
             let (x1, y1) = (side(xyxy[[i, 0]], width), side(xyxy[[i, 1]], height));
             let (x2, y2) = (side(xyxy[[i, 2]], width), side(xyxy[[i, 3]], height));
-            (
-                plane.slice_move(ndarray::s![y1..y2.max(y1), x1..x2.max(x1)]),
-                [x1, y1],
-            )
-        } else {
-            scaled = crate::postprocessing::scale_mask(&plane, (height, width));
-            (scaled.0.view(), scaled.1)
-        };
-
-        for (dy, hits) in region.outer_iter().enumerate() {
-            let start = (y + dy) * w + x;
-            for (m, px) in hits.iter().zip(&mut cover[start..start + hits.len()]) {
-                if *m > 0.5 {
-                    *px = [
-                        px[0].max(color.0),
-                        px[1].max(color.1),
-                        px[2].max(color.2),
-                        px[3].saturating_add(1),
-                    ];
+            for (dy, hits) in plane
+                .slice(ndarray::s![y1..y2.max(y1), x1..x2.max(x1)])
+                .rows()
+                .into_iter()
+                .enumerate()
+            {
+                let hits = hits.to_slice().expect("standard layout row is contiguous");
+                let start = (y1 + dy) * w + x1;
+                for (&m, px) in hits.iter().zip(&mut cover[start..start + hits.len()]) {
+                    if m > 0.5 {
+                        mark_cover(px, color);
+                    }
                 }
             }
         }
+    } else {
+        cover_scaled_masks(
+            &mut cover,
+            &mask_data.view(),
+            &cls,
+            &result.colors,
+            count,
+            (width, height),
+        );
     }
 
     // Rows are independent, so blend them across cores; `crate::parallel` is sequential on wasm.
@@ -1037,7 +1204,7 @@ fn draw_transparent_rect(
 fn draw_classification(
     img: &mut image::RgbImage,
     result: &Results,
-    font: Option<&LabelFont>,
+    font: Option<&mut LabelFont<'_>>,
     top_k: usize,
 ) {
     let (Some(probs), Some(font)) = (result.probs.as_ref(), font) else {
@@ -1045,19 +1212,18 @@ fn draw_classification(
     };
     let x = (f64::from(img.height()) * 0.03).round_ties_even() as i32;
     let mut y = x;
-    let mut cache = GlyphCache::new();
     for class_id in probs.top_k(top_k) {
         let name = result
             .names
             .get(&class_id)
             .map_or_else(|| class_id.to_string(), Clone::clone);
         let text = format!("{name} {:.2}", probs.data[class_id]);
-        let (glyphs, advance) = layout(font, font.scale, &text);
+        let (glyphs, advance) = layout(font.cache, font.scale, &text);
         let (w, h) = text_size(font, &glyphs, advance);
         let gray = Rgb([64, 64, 64]);
         draw_transparent_rect(img, x, y, w + 2, h + 2, gray, 128.0 / 255.0);
         let white = Rgb([255, 255, 255]);
-        draw_text(img, white, (x, y), font, &glyphs, &mut cache, 1);
+        draw_text(img, white, (x, y), font, &glyphs, 1);
         y += h;
     }
 }
@@ -1090,22 +1256,16 @@ mod tests {
 
         // With the font cached: Arabic letters join, lam-alef joins across a vowel, and shin and
         // sin dots differ.
-        let Some(data) = font_bytes(true) else {
+        let Some(mut font) = CachedFont::load(true) else {
             return;
         };
-        let font = LabelFont {
-            glyphs: FontRef::try_from_slice(data).unwrap(),
-            face: harfrust::Font::new(data, 0).unwrap(),
-            plans: RefCell::default(),
-            scale: PxScale::from(20.0),
-            pil: true,
-        };
-        let ids = |text| -> Vec<u16> {
-            let (glyphs, _) = layout(&font, PxScale::from(20.0), text);
+        let glyphs_font = font.glyphs.clone();
+        let mut ids = |text| -> Vec<u16> {
+            let (glyphs, _) = layout(&mut font, PxScale::from(20.0), text);
             glyphs.iter().map(|g| g.0.0).collect()
         };
         let cmap =
-            |text: &str| -> Vec<u16> { text.chars().map(|c| font.glyphs.glyph_id(c).0).collect() };
+            |text: &str| -> Vec<u16> { text.chars().map(|c| glyphs_font.glyph_id(c).0).collect() };
         assert_eq!(ids("شخص"), cmap("\u{FEBA}\u{FEA8}\u{FEB7}"));
         assert_eq!(ids("\u{644}\u{64E}\u{627}"), cmap("\u{64E}\u{FEFB}"));
         assert_eq!(
