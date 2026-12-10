@@ -101,6 +101,7 @@ The run prints `Using OpenVINO Runtime` when the native path is active.
 - The export fixes the precision (FP32, FP16 or INT8), so `--quantize` has no effect and prints a warning.
 - Devices take the PyTorch names Ultralytics uses: `cpu`, `xpu` for the Intel GPU (`xpu:1` is OpenVINO `GPU.1`) and `npu`. Other devices give an error. The older `intel:cpu`, `intel:gpu` and `intel:npu` names still work with a deprecation warning.
 - With `--ocr`, the PaddleOCR text recognizer runs on the CPU, or on the detector's CPU or GPU when the build also has the `openvino` feature. On `npu` it runs on the CPU, since its input width changes with every crop.
+- **Compiled model cache.** When the directory is writable, compiled models for `cpu` and `npu` are cached under `<model_dir>/.ov_cache/<model_stem>_<device>/` (shared by both `openvino-native` and the `openvino` ONNX Runtime EP) so repeat loads skip recompilation. `xpu` (Intel GPU) skips `.ov_cache/` because the GPU driver caches compiled kernels itself. Keep `.ov_cache/` between runs and add it to `.gitignore` (like `.trt_cache/`).
 - Depth models skip the graph's final upsample and are resampled on the host. NPU depth values still differ from the CPU, an NPU precision limit also seen in Python.
 
 [gpu]: https://docs.openvino.ai/2026/get-started/install-openvino/configurations/configurations-intel-gpu.html
