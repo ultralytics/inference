@@ -3,7 +3,9 @@
 //! Batch inference over a directory, glob, or image source with `BatchProcessor`.
 //!
 //! Takes an optional source path (defaulting to the downloaded sample images), then an optional
-//! model path (defaulting to `yolo26n.onnx`). Run it:
+//! model path (defaulting to `yolo26n.onnx`). The default model has a fixed batch of 1, so it
+//! runs each buffered batch one image at a time; pass a model exported with `dynamic=True` to
+//! run the whole batch in one call. Run it:
 //!
 //! ```bash
 //! cargo run --example batch
