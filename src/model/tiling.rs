@@ -198,39 +198,70 @@ fn stack<D: RemoveAxis>(parts: &[Array<f32, D>]) -> Option<Array<f32, D>> {
     ndarray::concatenate(Axis(0), &views).ok()
 }
 
+/// Accumulate dense per-pixel tile grids into `out` and `weights`, weighting each pixel by its
+/// distance to the tile edge.
+fn stitch_tiles<T: Copy>(
+    out: &mut Array2<T>,
+    weights: &mut Array2<f32>,
+    tiles: &[Results],
+    windows: &[Window],
+    get: impl Fn(&Results) -> Option<&Array2<T>>,
+    mut blend: impl FnMut(&mut T, &mut f32, T, f32),
+) {
+    let w = out.ncols();
+    let out_data = out.as_slice_mut().expect("contiguous");
+    let w_data = weights.as_slice_mut().expect("contiguous");
+    for (t, win) in tiles.iter().zip(windows) {
+        let Some(src) = get(t) else { continue };
+        let [x1, y1, x2, y2] = win.map(|v| v as usize);
+        let (th, tw) = (y2 - y1, x2 - x1);
+        for (y, src_row) in src.rows().into_iter().take(th).enumerate() {
+            let wy = (y + 1).min(th - y);
+            let row_off = (y1 + y) * w + x1;
+            let dst_out = &mut out_data[row_off..row_off + tw];
+            let dst_w = &mut w_data[row_off..row_off + tw];
+            for (x, ((o, w_acc), &val)) in dst_out.iter_mut().zip(dst_w).zip(src_row).enumerate() {
+                let wt = wy.min((x + 1).min(tw - x)) as f32;
+                blend(o, w_acc, val, wt);
+            }
+        }
+    }
+}
+
 /// Stitch dense per-pixel tile outputs. Every window is weighted by its distance to the window
 /// edge, so a class map keeps the most central tile and a depth map blends the overlaps.
 fn merge_dense(out: &mut Results, tiles: &[Results], windows: &[Window], semantic: bool) {
     let (h, w) = (out.orig_shape.0 as usize, out.orig_shape.1 as usize);
-    let (mut classes, mut depth, mut weights) = (
-        Array2::<u16>::zeros((h, w)),
-        Array2::<f32>::zeros((h, w)),
-        Array2::<f32>::zeros((h, w)),
-    );
-    for (t, win) in tiles.iter().zip(windows) {
-        let [x1, y1, x2, y2] = win.map(|v| v as usize);
-        let (th, tw) = (y2 - y1, x2 - x1);
-        let weight = |y: usize, x: usize| (y + 1).min(th - y).min((x + 1).min(tw - x)) as f32;
-        for y in 0..th {
-            for x in 0..tw {
-                let (wt, at) = (weight(y, x), [y1 + y, x1 + x]);
-                if semantic {
-                    if let Some(m) = &t.semantic_mask
-                        && wt > weights[at]
-                    {
-                        classes[at] = m.data[[y, x]];
-                        weights[at] = wt;
-                    }
-                } else if let Some(d) = &t.depth {
-                    depth[at] = d.data[[y, x]].mul_add(wt, depth[at]);
-                    weights[at] += wt;
-                }
-            }
-        }
-    }
+    let mut weights = Array2::<f32>::zeros((h, w));
     if semantic {
+        let mut classes = Array2::<u16>::zeros((h, w));
+        stitch_tiles(
+            &mut classes,
+            &mut weights,
+            tiles,
+            windows,
+            |t| t.semantic_mask.as_ref().map(|m| &m.data),
+            |cls, best_w, val, wt| {
+                if wt > *best_w {
+                    *cls = val;
+                    *best_w = wt;
+                }
+            },
+        );
         out.semantic_mask = Some(SemanticMask::new(classes, out.orig_shape));
     } else {
+        let mut depth = Array2::<f32>::zeros((h, w));
+        stitch_tiles(
+            &mut depth,
+            &mut weights,
+            tiles,
+            windows,
+            |t| t.depth.as_ref().map(|d| &d.data),
+            |acc, w_sum, val, wt| {
+                *acc = val.mul_add(wt, *acc);
+                *w_sum += wt;
+            },
+        );
         depth.zip_mut_with(&weights, |d, w| *d /= *w);
         out.depth = Some(DepthMap::new(depth, out.orig_shape));
     }

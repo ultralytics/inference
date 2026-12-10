@@ -28,7 +28,7 @@ use crate::inference::InferenceConfig;
 use crate::preprocessing::{PreprocessResult, clip_coords, resize, scale_coords};
 use crate::results::{Boxes, DepthMap, Keypoints, Masks, Obb, Probs, Results, SemanticMask, Speed};
 use crate::task::Task;
-use crate::utils::{nms_rotated_per_class, xywh_to_xyxy};
+use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
 type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
 
@@ -539,16 +539,20 @@ fn extract_detect_boxes(
         },
     );
 
-    if candidates.is_empty() {
+    if candidates.is_empty() || max_det == 0 {
         return (Array2::zeros((0, 6)), Vec::new());
     }
 
-    // Top-K Selection & Sort, by descending score with ties in prediction order (what a stable
-    // sort gives). `total_cmp` keeps a NaN score from panicking, and both of these need the
-    // total order it provides: `select_nth_unstable_by` has unspecified behavior with an
-    // inconsistent comparator.
-    let by_score =
-        |a: &Candidate, b: &Candidate| b.score.total_cmp(&a.score).then(a.row.cmp(&b.row));
+    // Top-K Selection & Sort, by descending score (NaN last) with ties in prediction order
+    // (what a stable sort gives). Both `select_nth_unstable_by` and `sort_unstable_by` require
+    // a strict total order.
+    let by_score = |a: &Candidate, b: &Candidate| {
+        a.score
+            .is_nan()
+            .cmp(&b.score.is_nan())
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then(a.row.cmp(&b.row))
+    };
     // Like the Python `max_nms`, NMS sees at most the 30000 highest scoring candidates.
     let nms_limit = candidates.len().min(30_000);
     if candidates.len() > nms_limit {
@@ -557,91 +561,11 @@ fn extract_detect_boxes(
     }
     candidates.sort_unstable_by(by_score);
 
-    // Population of SoA for NMS (small copy, very fast)
-    let n = candidates.len();
-    let mut x1 = Vec::with_capacity(n);
-    let mut y1 = Vec::with_capacity(n);
-    let mut x2 = Vec::with_capacity(n);
-    let mut y2 = Vec::with_capacity(n);
-    let mut areas = Vec::with_capacity(n);
-
-    for c in &candidates {
-        x1.push(c.bbox[0]);
-        y1.push(c.bbox[1]);
-        x2.push(c.bbox[2]);
-        y2.push(c.bbox[3]);
-        areas.push((c.bbox[2] - c.bbox[0]) * (c.bbox[3] - c.bbox[1]));
-    }
-
-    let mut suppressed = vec![false; n];
-    let mut keep = Vec::with_capacity(n.min(max_det));
-    let iou_v = f32x8::splat(iou_thresh);
-    for i in 0..n {
-        if keep.len() >= max_det {
-            break;
-        }
-        if suppressed[i] {
-            continue;
-        }
-        keep.push(i);
-
-        let ax1 = f32x8::splat(x1[i]);
-        let ay1 = f32x8::splat(y1[i]);
-        let ax2 = f32x8::splat(x2[i]);
-        let ay2 = f32x8::splat(y2[i]);
-        let aa = f32x8::splat(areas[i]);
-        let ac = candidates[i].class;
-
-        let mut j = i + 1;
-        while j < n {
-            if n - j >= 8 {
-                if (0..8).any(|k| candidates[j + k].class == ac && !suppressed[j + k]) {
-                    let bx1 = f32x8::new(x1[j..j + 8].try_into().expect("chunk of 8"));
-                    let by1 = f32x8::new(y1[j..j + 8].try_into().expect("chunk of 8"));
-                    let bx2 = f32x8::new(x2[j..j + 8].try_into().expect("chunk of 8"));
-                    let by2 = f32x8::new(y2[j..j + 8].try_into().expect("chunk of 8"));
-                    let ba = f32x8::new(areas[j..j + 8].try_into().expect("chunk of 8"));
-
-                    let ix1 = ax1.max(bx1);
-                    let iy1 = ay1.max(by1);
-                    let ix2 = ax2.min(bx2);
-                    let iy2 = ay2.min(by2);
-
-                    let iw = (ix2 - ix1).max(f32x8::ZERO);
-                    let ih = (iy2 - iy1).max(f32x8::ZERO);
-                    let ia = iw * ih;
-                    let iou = ia / (aa + ba - ia);
-
-                    let mask = iou.simd_gt(iou_v).to_bitmask() as u8;
-                    if mask != 0 {
-                        for k in 0..8 {
-                            if (mask & (1 << k)) != 0 && candidates[j + k].class == ac {
-                                suppressed[j + k] = true;
-                            }
-                        }
-                    }
-                }
-                j += 8;
-            } else {
-                for k in j..n {
-                    if !suppressed[k] && candidates[k].class == ac {
-                        let ix1 = x1[i].max(x1[k]);
-                        let iy1 = y1[i].max(y1[k]);
-                        let ix2 = x2[i].min(x2[k]);
-                        let iy2 = y2[i].min(y2[k]);
-                        let iw = (ix2 - ix1).max(0.0);
-                        let ih = (iy2 - iy1).max(0.0);
-                        let ia = iw * ih;
-                        let iou = ia / (areas[i] + areas[k] - ia);
-                        if iou > iou_thresh {
-                            suppressed[k] = true;
-                        }
-                    }
-                }
-                break;
-            }
-        }
-    }
+    let keep = nms_sorted_per_class(
+        candidates.iter().map(|c| (c.bbox, c.class)),
+        iou_thresh,
+        max_det,
+    );
     // Result Construction
     let mut result = Array2::zeros((keep.len(), 6));
     for (out_idx, &idx) in keep.iter().enumerate() {
