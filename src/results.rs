@@ -101,18 +101,9 @@ impl SemanticMask {
     #[must_use]
     pub fn class_ids(&self) -> Vec<usize> {
         let mut seen = [0u64; 1024];
-        let mut mark = |v: u16| {
+        for &v in &self.data {
             let i = usize::from(v);
             seen[i >> 6] |= 1u64 << (i & 63);
-        };
-        if let Some(slice) = self.data.as_slice() {
-            for &v in slice {
-                mark(v);
-            }
-        } else {
-            for &v in &self.data {
-                mark(v);
-            }
         }
         let ignore = usize::from(Self::IGNORE);
         seen[ignore >> 6] &= !(1u64 << (ignore & 63));
@@ -297,44 +288,26 @@ fn disparity_percentiles(data: &ndarray::Array2<f32>) -> Option<(f32, f32)> {
         return None;
     }
     let idx = |p: f32| ((p * (n - 1) as f32).round() as usize).min(n - 1);
-    let (lo_bin, lo_rank) = locate(&high, n - 1 - idx(0.98));
-    let (hi_bin, hi_rank) = locate(&high, n - 1 - idx(0.02));
-    let value = |bin: usize, low: &[u32], rank: usize| {
+    // Ascending depth ranks: the near rank holds the 98th disparity percentile, the far one the 2nd.
+    let (near_bin, near_rank) = locate(&high, n - 1 - idx(0.98));
+    let (far_bin, far_rank) = locate(&high, n - 1 - idx(0.02));
+    let mut near_low = vec![0u32; 1 << 16];
+    let mut far_low = vec![0u32; 1 << 16];
+    for b in slice.iter().filter(|&&d| d > 0.0).map(|d| d.to_bits()) {
+        if (b >> 16) as usize == near_bin {
+            near_low[(b & 0xFFFF) as usize] += 1;
+        }
+        if (b >> 16) as usize == far_bin {
+            far_low[(b & 0xFFFF) as usize] += 1;
+        }
+    }
+    let depth = |bin: usize, low: &[u32], rank: usize| {
         f32::from_bits(((bin as u32) << 16) | locate(low, rank).0 as u32)
     };
-    let (lo_d, hi_d) = if lo_bin == hi_bin {
-        let mut low = vec![0u32; 1 << 16];
-        let target = lo_bin as u32;
-        for &d in slice {
-            if d > 0.0 {
-                let b = d.to_bits();
-                if (b >> 16) == target {
-                    low[(b & 0xFFFF) as usize] += 1;
-                }
-            }
-        }
-        (value(lo_bin, &low, lo_rank), value(hi_bin, &low, hi_rank))
-    } else {
-        let mut lo_low = vec![0u32; 1 << 16];
-        let mut hi_low = vec![0u32; 1 << 16];
-        let (lo_target, hi_target) = (lo_bin as u32, hi_bin as u32);
-        for &d in slice {
-            if d > 0.0 {
-                let b = d.to_bits();
-                let top = b >> 16;
-                if top == lo_target {
-                    lo_low[(b & 0xFFFF) as usize] += 1;
-                } else if top == hi_target {
-                    hi_low[(b & 0xFFFF) as usize] += 1;
-                }
-            }
-        }
-        (
-            value(lo_bin, &lo_low, lo_rank),
-            value(hi_bin, &hi_low, hi_rank),
-        )
-    };
-    Some((1.0 / hi_d, 1.0 / lo_d))
+    Some((
+        1.0 / depth(far_bin, &far_low, far_rank),
+        1.0 / depth(near_bin, &near_low, near_rank),
+    ))
 }
 
 /// Main results container for YOLO inference.
@@ -1606,7 +1579,7 @@ mod tests {
             &ndarray::array![[0.0, -0.0, -1.0, f32::NEG_INFINITY, f32::NAN]],
         );
 
-        // Single valid value and same-high-bin distribution (shared low histogram).
+        // Single valid value, and both ranks in the same high bin.
         check("single", &ndarray::array![[0.0, 4.0, f32::NAN]]);
         let narrow: Vec<f32> = (0..100).map(|i| (i as f32).mul_add(1e-4, 2.0)).collect();
         check(

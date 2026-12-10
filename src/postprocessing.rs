@@ -1014,16 +1014,9 @@ fn postprocess_segment(
 
     // output0: [1, 4 + nc + nm, 8400]
     // output1: [1, nm, 160, 160] (protos)
-    if shape1.len() != 4 {
-        crate::warn!(
-            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
-            shape1.len()
-        );
-        return results;
-    }
 
     // Derive nm from the protos tensor so non-default prototype counts work correctly.
-    let num_masks = shape1[1];
+    let num_masks = if shape1.len() == 4 { shape1[1] } else { 32 };
     let expected_features = 4 + nc + num_masks;
 
     let (num_preds, is_transposed) =
@@ -1069,6 +1062,14 @@ fn postprocess_segment(
     }
 
     // Protos: [1, nm, mh, mw] -> [nm, mh*mw]
+    if shape1.len() != 4 {
+        crate::warn!(
+            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
+            shape1.len()
+        );
+        results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
+        return results;
+    }
     let (mh, mw) = (shape1[2], shape1[3]);
 
     let built = build_instance_masks(
