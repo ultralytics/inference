@@ -32,11 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for frame in SourceIterator::new(Source::from(video.as_str()))? {
         let (image, meta) = frame?;
         let results = model.predict_image(&image, meta.path)?;
-        let annotated = if let Some(result) = results.first() {
-            annotate_image(&image, result, None)
-        } else {
-            image
-        };
+        let annotated = annotate_image(&image, &results[0], None);
 
         // Open the encoder on the first frame once the decoded dimensions and FPS are known.
         let out = match &mut writer {

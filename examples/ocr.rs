@@ -28,12 +28,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let image = image::open(&image_path)?;
     let results = model.predict_image(&image, image_path)?;
-    let Some(result) = results.first() else {
-        return Ok(());
-    };
 
     // Texts are returned in reading order along with their recognition confidence and corners.
-    let texts = ocr.read(&image, result)?;
+    let texts = ocr.read(&image, &results[0])?;
     println!("Found {} text regions", texts.len());
     for item in &texts {
         let coords: Vec<String> = item
