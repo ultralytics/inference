@@ -273,63 +273,30 @@ fn postprocess_detect(
     results
 }
 
-/// Infer `(num_classes, num_preds, transposed)` from a 2D shape with no metadata: the smaller
-/// dimension is the feature count.
-fn infer_detect_shape(a: usize, b: usize) -> (usize, usize, bool) {
-    let (num_features, num_preds, transposed) = if a < b { (a, b, false) } else { (b, a, true) };
-    (num_features.saturating_sub(4).max(1), num_preds, transposed)
-}
-
 /// Parse detection output shape to determine format.
 ///
 /// Derives class count from output shape when metadata is missing (`expected_classes` == 0).
-/// YOLO outputs are either [1, `num_features`, `num_preds`] or [1, `num_preds`, `num_features`]
-/// where `num_features` = 4 (bbox) + `num_classes`.
+/// YOLO outputs are either `[1, num_features, num_preds]` or `[1, num_preds, num_features]`
+/// (or their 2D equivalents) where `num_features` = 4 (bbox) + `num_classes`.
 fn parse_detect_shape(shape: &[usize], expected_classes: usize) -> (usize, usize, bool) {
-    match shape.len() {
-        2 => {
-            // [num_preds, num_features] or [num_features, num_preds]
-            let (a, b) = (shape[0], shape[1]);
-            // Handle edge case where either dimension is less than 4
-            if a < 4 && b < 4 {
-                return (expected_classes.max(1), 0, false);
-            }
-            // When metadata is missing, infer from shape:
-            // The smaller dimension (if >= 5) is likely num_features, larger is num_preds
-            if expected_classes == 0 {
-                // No metadata - infer from shape
-                return infer_detect_shape(a, b);
-            }
-            if a == 4 + expected_classes || (a >= 4 && a > b) {
-                // [num_features, num_preds]
-                (a.saturating_sub(4), b, false)
-            } else {
-                // [num_preds, num_features]
-                (b.saturating_sub(4), a, true)
-            }
-        }
-        3 => {
-            // [batch, ...] - ignore batch dimension
-            let (a, b) = (shape[1], shape[2]);
-            // Handle edge case where num_predictions is 0 or very small
-            if b == 0 || a < 4 {
-                return (expected_classes.max(1), 0, false);
-            }
-            // When metadata is missing, infer from shape
-            if expected_classes == 0 {
-                // No metadata - infer from shape
-                // Typically num_features < num_preds (e.g., 84 < 8400)
-                return infer_detect_shape(a, b);
-            }
-            if a == 4 + expected_classes || (expected_classes > 0 && a < b) {
-                // [1, num_features, num_preds]
-                (a.saturating_sub(4), b, false)
-            } else {
-                // [1, num_preds, num_features]
-                (b.saturating_sub(4), a, true)
-            }
-        }
-        _ => (expected_classes.max(1), 0, false),
+    let ([a, b] | [_, a, b]) = *shape else {
+        return (expected_classes.max(1), 0, false);
+    };
+    if a == 0 || b == 0 || (a < 4 && b < 4) {
+        return (expected_classes.max(1), 0, false);
+    }
+    if expected_classes == 0 {
+        let (num_features, num_preds, transposed) = if a >= 4 && (b < 4 || a < b) {
+            (a, b, false)
+        } else {
+            (b, a, true)
+        };
+        return (num_features.saturating_sub(4).max(1), num_preds, transposed);
+    }
+    if a == 4 + expected_classes || (b != 4 + expected_classes && a >= 4 && (b < 4 || a < b)) {
+        (a.saturating_sub(4), b, false)
+    } else {
+        (b.saturating_sub(4), a, true)
     }
 }
 
@@ -2134,8 +2101,11 @@ mod tests {
             (&[1, 8400, 84], 0, (80, 8400, true)),
             // 2D [features, preds] and its transpose.
             (&[84, 8400], 80, (80, 8400, false)),
+            (&[8400, 84], 80, (80, 8400, true)),
             (&[84, 8400], 0, (80, 8400, false)),
             (&[8400, 84], 0, (80, 8400, true)),
+            // Small transposed prediction counts (< 4) are not rejected.
+            (&[1, 2, 84], 80, (80, 2, true)),
         ];
         for (shape, expected_classes, expected) in cases {
             assert_eq!(
