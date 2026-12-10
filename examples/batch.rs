@@ -2,8 +2,8 @@
 
 //! Batch inference over a directory, glob, or image source with `BatchProcessor`.
 //!
-//! Takes an optional source path (defaulting to `assets/`), then an optional model path
-//! (defaulting to `yolo26n.onnx`). Run it:
+//! Takes an optional source path (defaulting to the downloaded sample images), then an optional
+//! model path (defaulting to `yolo26n.onnx`). Run it:
 //!
 //! ```bash
 //! cargo run --example batch
@@ -11,14 +11,27 @@
 //! cargo run --example batch -- "path/to/images/*.jpg" yolo26n.onnx
 //! ```
 
+use std::path::PathBuf;
+
 use ultralytics_inference::batch::BatchProcessor;
+use ultralytics_inference::download::{DEFAULT_IMAGES, download_images};
 use ultralytics_inference::{Boxes, InferenceConfig, Source, SourceIterator, YOLOModel};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const BATCH_SIZE: usize = 4;
 
     let mut args = std::env::args().skip(1);
-    let source = args.next().unwrap_or_else(|| "assets".to_string());
+    let source = args.next().map_or_else(
+        || {
+            Source::ImageList(
+                download_images(DEFAULT_IMAGES)
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            )
+        },
+        Source::from,
+    );
     let model_path = args.next().unwrap_or_else(|| "yolo26n.onnx".to_string());
 
     let config = InferenceConfig::new().with_batch(BATCH_SIZE);
@@ -43,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
 
-        for frame in SourceIterator::new(Source::from(source.as_str()))? {
+        for frame in SourceIterator::new(source)? {
             let (image, meta) = frame?;
             processor.add(image, meta.path.clone(), meta);
         }

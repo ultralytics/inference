@@ -41,15 +41,15 @@ cargo run --example basic -- path/to/image.jpg rtdetr-l.onnx
 # Set thresholds, image size, and device
 cargo run --example config
 
-# Detect and recognize scene text (defaults to assets/bus.jpg and PP-OCRv6)
+# Detect and recognize scene text (defaults to the bus.jpg sample and PP-OCRv6)
 cargo run --example ocr
 cargo run --example ocr -- path/to/sign.jpg korean_PP-OCRv5_mobile_rec.onnx
 
-# Run buffered batch inference over a directory or glob (defaults to assets/)
+# Run buffered batch inference over a directory or glob (defaults to the sample images)
 cargo run --example batch
 cargo run --example batch -- "path/to/images/*.jpg" yolo26n.onnx
 
-# Run overlapping tiled inference on a large image (defaults to assets/bus.jpg)
+# Run overlapping tiled inference on a large image (defaults to the bus.jpg sample)
 cargo run --example tile
 cargo run --example tile -- path/to/large_image.jpg
 

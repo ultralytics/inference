@@ -2,7 +2,7 @@
 
 //! Scene text OCR: detect text regions with YOLO26-Text and read them with `PaddleOCR`.
 //!
-//! Takes an optional image path (defaulting to `assets/bus.jpg`), then an optional recognizer
+//! Takes an optional image path (defaulting to the downloaded `bus.jpg` sample), then an optional recognizer
 //! model name or path (defaulting to `PP-OCRv6_medium_rec.onnx`). Run it (auto-downloads the
 //! detector, recognizer, and orientation classifier on first use):
 //!
@@ -13,11 +13,14 @@
 //! ```
 
 use ultralytics_inference::YOLOModel;
+use ultralytics_inference::download::{DEFAULT_IMAGES, download_image};
 use ultralytics_inference::ocr::{DEFAULT_ORIENTATION, DEFAULT_RECOGNIZER, TextRecognizer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let image_path = args.next().unwrap_or_else(|| "assets/bus.jpg".to_string());
+    let image_path = args
+        .next()
+        .map_or_else(|| download_image(DEFAULT_IMAGES[0]), Ok)?;
     let recognizer = args
         .next()
         .unwrap_or_else(|| DEFAULT_RECOGNIZER.to_string());
