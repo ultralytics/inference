@@ -60,7 +60,12 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
 ///
 /// `create_new` never truncates and never follows a symlink, so a name clash leaves the existing
 /// file untouched and only the probe this call created is removed.
-#[cfg(any(feature = "openvino", feature = "tensorrt", feature = "coreml"))]
+#[cfg(any(
+    feature = "openvino",
+    feature = "openvino-native",
+    feature = "tensorrt",
+    feature = "coreml"
+))]
 pub(crate) fn is_writable_dir(path: &Path) -> bool {
     if ensure_dir(path).is_err() {
         return false;
@@ -76,6 +81,26 @@ pub(crate) fn is_writable_dir(path: &Path) -> bool {
     }
     let _ = std::fs::remove_file(&probe);
     true
+}
+
+/// Shared `.ov_cache/<stem>_<device>` directory for `OpenVINO` compiled models, used by both
+/// the ONNX Runtime EP and the native IR runtime when writable (GPUs keep their own driver
+/// kernel cache and skip disk caching).
+#[cfg(any(feature = "openvino", feature = "openvino-native"))]
+pub(crate) fn ov_cache_dir(model_path: &Path, device: &str) -> Option<std::path::PathBuf> {
+    if device.starts_with("GPU") {
+        return None;
+    }
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let dir = model_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".ov_cache")
+        .join(format!("{stem}_{}", device.to_ascii_lowercase()));
+    is_writable_dir(&dir).then_some(dir)
 }
 
 /// Return the next available run directory, e.g. `runs/detect/predict`, then `predict2`, `predict3`, ...
@@ -615,7 +640,12 @@ mod tests {
     /// Truncation safety itself is guaranteed by `create_new`; what is asserted here is the
     /// observable contract the execution providers rely on, including the read-only case that
     /// otherwise turns into a model load failure.
-    #[cfg(any(feature = "openvino", feature = "tensorrt", feature = "coreml"))]
+    #[cfg(any(
+        feature = "openvino",
+        feature = "openvino-native",
+        feature = "tensorrt",
+        feature = "coreml"
+    ))]
     #[test]
     fn test_is_writable_dir() {
         let tmp = tempfile::tempdir().unwrap();

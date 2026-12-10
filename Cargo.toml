@@ -9,7 +9,7 @@ default-members = ["."]
 
 [package]
 name = "ultralytics-inference"
-version = "0.0.65"
+version = "0.0.67"
 edition = "2024"
 rust-version = "1.92"
 authors = [
@@ -138,7 +138,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "num-complex",
 ] }
 # JPEG 2000 (.jp2) decoding
-hayro-jpeg2000 = { version = "^0.5", default-features = false, features = ["image"] }
+hayro-jpeg2000 = { version = "^0.6", default-features = false, features = ["image"] }
 # Native TLS, the backend ort-sys already downloads with; ureq's default rustls
 # pulls in `ring`, whose build needs clang on Windows on ARM.
 ureq = { version = "^3.3.0", default-features = false, features = ["native-tls", "gzip"] }

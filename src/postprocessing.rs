@@ -968,9 +968,10 @@ fn select_rows<D: ndarray::RemoveAxis>(rows: Array<f32, D>, keep: &[usize]) -> A
 }
 
 /// Combine per-detection mask coefficients with the prototype masks, then crop/resize each
-/// to the original image size with `retina_masks`, tiling or `on_mask`, otherwise to the model
-/// input size like Ultralytics, cropped to `input` (the input-scale boxes and the `(h, w)`
-/// input size). Shared by the standard and end2end segment post-processors.
+/// to the original image size with `retina_masks`, tiling, `on_mask` or a stretched input,
+/// otherwise to the model input size like Ultralytics, cropped to `input` (the input-scale
+/// boxes and the `(h, w)` input size). Shared by the standard and end2end segment
+/// post-processors.
 ///
 /// `protos_data` is the flat `[num_masks, mh, mw]` prototype output; `mask_coeffs` is
 /// `[N, num_masks]` and `boxes_data` `[N, ..]` (both indexed by kept detection). Returns the
@@ -1002,13 +1003,17 @@ fn build_instance_masks(
     let masks_flat = mask_coeffs.dot(&protos);
 
     let (oh, ow) = preprocess.orig_shape;
-    // Original size masks with `retina_masks`, tiling or streaming, otherwise input size ones
-    // cropped to the input-scale boxes.
-    let native = config.retina_masks || config.tile.is_some() || on_mask.is_some();
-    let (crop_boxes, (h, w), geometry) = if native {
+    // A stretched input has no letterbox padding to crop, so like the Ultralytics
+    // `retina_masks=False` path its masks come from the whole grid at the original size.
+    // Otherwise original size masks with `retina_masks`, tiling or streaming, or input size
+    // ones cropped to the input-scale boxes.
+    let whole = (1, [0, 0, mw, mh]);
+    let (crop_boxes, (h, w), geometry) = if preprocess.stretched {
+        (boxes_data, (oh, ow), whole)
+    } else if config.retina_masks || config.tile.is_some() || on_mask.is_some() {
         (boxes_data, (oh, ow), mask_geometry(mh, mw, oh, ow))
     } else {
-        (input.0, input.1, (1, [0, 0, mw, mh]))
+        (input.0, input.1, whole)
     };
     let apply =
         |mask_out: ArrayViewMut2<f32>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
@@ -2905,6 +2910,7 @@ mod tests {
             orig_shape: orig,
             scale: (1.0, 1.0),
             padding: (0.0, 0.0),
+            stretched: false,
         }
     }
 
