@@ -211,8 +211,8 @@ integrated GPUs fall back to a pageable copy.
 On both `TensorRT` and `CUDA` EPs, a model with static f32 inputs and outputs of any batch size
 (batch-1 only for `Semantic`) also replays inference as a single CUDA graph, which cut inference by
 up to about a quarter on an RTX 4000 Ada (yolo26n 0.95 to 0.7 ms). The graph is captured while the
-model loads and is re-captured if inference is invoked from another thread, so CUDA work of your own
-on another thread during load or a thread switch can fail.
+model loads, and again the first time another thread runs the model, so CUDA work of your own on
+another thread at those moments can fail.
 
 ## CLI
 

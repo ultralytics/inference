@@ -360,7 +360,7 @@
 //! |--------|-------------|
 //! | [`model`] | Core [`YOLOModel`] for loading models and running inference |
 //! | [`ocr`] | Scene text OCR: `PaddleOCR` recognition of YOLO26-Text detections ([`ocr::TextRecognizer`]) |
-//! | `tracker` | Multi-object tracking: `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack` (`track` feature) |
+//! | `tracker` | Multi-object tracking (`track` feature) |
 //! | [`results`] | Output types ([`Results`], [`Boxes`], [`Masks`], etc.) |
 //! | [`inference`] | [`InferenceConfig`] for customizing inference settings |
 //! | [`device`] | Compute device selection ([`Device`]) |

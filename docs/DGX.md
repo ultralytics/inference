@@ -189,8 +189,7 @@ so a webcam or video pipeline that wants the freshest frame should stay at batch
 
 The GB10 is a coherent unified-memory GPU with hardware host page tables, so the GPU preprocess path
 reads host pixel buffers directly from the kernel with zero copy instead of copying through a
-staging buffer. Other integrated GPUs without coherent host page tables fall back to a pageable
-copy.
+staging buffer.
 
 The first TensorRT run builds an engine and takes tens of seconds; engines are cached under
 `.trt_cache/` next to the model and reused afterwards.

@@ -735,7 +735,7 @@ ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 
 > `openvino` 使用包含 OpenVINO provider 的预编译 ONNX Runtime（Linux x64 和 Windows x64）。该 provider 需要机器上已安装 OpenVINO 运行时，缺失时 `--device xpu` 或 `npu` 会停止并给出安装提示，而 `cpu` 会回退到普通 CPU。
 
-**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `cpu`、`xpu`（Intel GPU，第二块用 `xpu:1`）和 `npu` 上运行，即 Ultralytics 使用的 PyTorch 设备名，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。`openvino` 和 `openvino-native` 在目录可写时会将编译后的 `cpu` 和 `npu` 模型缓存到 `<model_dir>/.ov_cache/<model_stem>_<device>/`（`xpu`/GPU 会跳过 `.ov_cache/`，因为 GPU 驱动本身会缓存内核；建议将 `.ov_cache/` 加入 `.gitignore`）。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
+**OpenVINO IR 模型：** 启用 `openvino-native` feature（可与 `openvino` 同时启用）后，`--model` 也可以直接使用 `yolo export format=openvino` 导出的 `.xml` 文件或导出文件夹，并通过 OpenVINO 运行时推理，而不经过 ONNX Runtime。所有任务（detect、segment、semantic、depth、classify、pose、obb）都可在 `cpu`、`xpu`（Intel GPU，第二块用 `xpu:1`）和 `npu` 上运行，即 Ultralytics 使用的 PyTorch 设备名，在 Rust 中用 `YOLOModel::load("yolo26n_openvino_model")` 加载。构建时不需要安装 OpenVINO，运行时会在首次打开模型时加载。设置和细节见 [`docs/OPENVINO.md`](docs/OPENVINO.md)。
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32，可加 quantize=16、quantize=8、dynamic=True 或 batch=4
