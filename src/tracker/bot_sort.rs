@@ -6,28 +6,29 @@
 
 use ndarray::Array2;
 
-use super::matching::matrix;
 use super::{Track, Tracker};
 
 impl Track {
     /// Blend a feature into the appearance moving average with weight `alpha` on the old one.
     /// A zero feature carries no appearance and is skipped.
     pub(super) fn update_features(&mut self, feat: &[f32], alpha: f32) {
-        let Some(feat) = unit(feat) else {
+        let norm = dot(feat, feat).sqrt();
+        if f64::from(norm) < 1e-12 {
             return;
-        };
-        let smooth = self.smooth_feat.as_ref().map_or_else(
-            || Some(feat.clone()),
-            |s| {
-                let blend: Vec<f32> = s
-                    .iter()
-                    .zip(&feat)
-                    .map(|(s, f)| alpha * s + (1.0 - alpha) * f)
-                    .collect();
-                unit(&blend)
-            },
-        );
-        (self.curr_feat, self.smooth_feat) = (Some(feat), smooth);
+        }
+        let curr = self.curr_feat.get_or_insert_with(Vec::new);
+        curr.clear();
+        curr.extend(feat.iter().map(|&x| x / norm));
+        if let Some(s) = self.smooth_feat.as_mut() {
+            for (s, &f) in s.iter_mut().zip(curr.iter()) {
+                *s = alpha * *s + (1.0 - alpha) * f;
+            }
+            if !normalize_in_place(s) {
+                self.smooth_feat = None;
+            }
+        } else {
+            self.smooth_feat = Some(curr.clone());
+        }
     }
 }
 
@@ -36,10 +37,17 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-/// `v` scaled to unit length, or `None` for a zero vector.
-fn unit(v: &[f32]) -> Option<Vec<f32>> {
+/// Scale `v` to unit length in place, returning `false` for a zero vector.
+pub(super) fn normalize_in_place(v: &mut [f32]) -> bool {
     let norm = dot(v, v).sqrt();
-    (f64::from(norm) >= 1e-12).then(|| v.iter().map(|x| x / norm).collect())
+    if f64::from(norm) >= 1e-12 {
+        for x in v {
+            *x /= norm;
+        }
+        true
+    } else {
+        false
+    }
 }
 
 impl Tracker {
@@ -56,17 +64,32 @@ impl Tracker {
             return cost;
         }
         let c = &self.config;
-        let emb = matrix(tracks, dets, |t, d| {
-            let (Some(a), Some(b)) = (&all[t].smooth_feat, &all[d].curr_feat) else {
-                return 1.0;
-            };
-            let norms = dot(a, a).sqrt() * dot(b, b).sqrt();
-            f64::from((1.0 - dot(a, b) / norms.max(f32::EPSILON)).max(0.0) / 2.0)
-        });
-        for ((cost, emb), iou) in cost.iter_mut().zip(&emb).zip(iou) {
-            let far = *emb > f64::from(1.0 - c.appearance_thresh)
-                || *iou > f64::from(1.0 - c.proximity_thresh);
-            *cost = cost.min(if far { 1.0 } else { *emb });
+        let prox_limit = f64::from(1.0 - c.proximity_thresh);
+        let app_limit = f64::from(1.0 - c.appearance_thresh);
+        let t_feats: Vec<Option<(&[f32], f32)>> = tracks
+            .iter()
+            .map(|&t| all[t].smooth_feat.as_deref().map(|a| (a, dot(a, a).sqrt())))
+            .collect();
+        let d_feats: Vec<Option<(&[f32], f32)>> = dets
+            .iter()
+            .map(|&d| all[d].curr_feat.as_deref().map(|b| (b, dot(b, b).sqrt())))
+            .collect();
+        for (i, tf) in t_feats.iter().enumerate() {
+            for (j, df) in d_feats.iter().enumerate() {
+                let cell = &mut cost[[i, j]];
+                if iou[[i, j]] > prox_limit {
+                    *cell = cell.min(1.0);
+                    continue;
+                }
+                let emb = match (tf, df) {
+                    (Some((a, na)), Some((b, nb))) => {
+                        let norms = na * nb;
+                        f64::from((1.0 - dot(a, b) / norms.max(f32::EPSILON)).max(0.0) / 2.0)
+                    }
+                    _ => 1.0,
+                };
+                *cell = cell.min(if emb > app_limit { 1.0 } else { emb });
+            }
         }
         cost
     }

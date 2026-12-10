@@ -62,34 +62,43 @@ impl Track {
 }
 
 impl Tracker {
-    /// `OC-SORT` motion direction cost: the angle between each track's motion and the direction
-    /// from its observation `delta_t` frames back to each detection, over pi.
-    pub(super) fn direction_cost(
+    /// Add `OC-SORT` motion direction cost (weighted by `inertia`) into `cost`: the angle
+    /// between each track's motion and the direction from its observation `delta_t` frames back
+    /// to each detection, over pi.
+    pub(super) fn add_direction_cost(
         &self,
+        cost: &mut Array2<f64>,
         all: &[Track],
         tracks: &[usize],
         dets: &[usize],
-    ) -> Array2<f64> {
+    ) {
+        if cost.is_empty() {
+            return;
+        }
         let delta_t = self.config.delta_t;
-        matrix(tracks, dets, |t, d| {
+        let inertia = f64::from(self.config.inertia);
+        let det_centers: Vec<[f32; 2]> = dets.iter().map(|&d| center(&all[d].xyxy())).collect();
+        for (i, &t) in tracks.iter().enumerate() {
             let t = &all[t];
             let Some([vx, vy]) = t.velocity.filter(|_| t.last_observation[0] >= 0.0) else {
-                return 0.0;
+                continue;
             };
             let prev = t
                 .observations
                 .iter()
                 .find(|(f, _)| *f + delta_t >= self.frame_id && *f < self.frame_id)
                 .map_or(t.last_observation, |o| o.1);
-            let ([px, py], [dx, dy]) = (center(&prev), center(&all[d].xyxy()));
-            let (dx, dy) = (dx - px, dy - py);
-            let norm = dx.hypot(dy);
-            if norm > 1e-6 {
-                f64::from(((dx * vx + dy * vy) / norm).clamp(-1.0, 1.0).acos() / PI)
-            } else {
-                0.0
+            let [px, py] = center(&prev);
+            for (j, &[cx, cy]) in det_centers.iter().enumerate() {
+                let (dx, dy) = (cx - px, cy - py);
+                let norm = dx.hypot(dy);
+                if norm > 1e-6 {
+                    let angle =
+                        f64::from(((dx * vx + dy * vy) / norm).clamp(-1.0, 1.0).acos() / PI);
+                    cost[[i, j]] += inertia * angle;
+                }
             }
-        })
+        }
     }
 
     /// Observation-centric recovery: match the tracks of `pool` and the detections of `high`

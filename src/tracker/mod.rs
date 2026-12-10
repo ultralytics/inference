@@ -137,7 +137,7 @@ impl Track {
         kind: TrackerType,
         (mut xywh, mut angle, score, cls): Row,
         idx: usize,
-        feat: Option<&[f32]>,
+        feat: Option<Vec<f32>>,
     ) -> Self {
         // Keep oriented boxes long side first, so equal boxes always give equal measurements.
         if let Some(a) = angle.as_mut()
@@ -147,7 +147,8 @@ impl Track {
             *a += PI / 2.0;
         }
         let (mean, cov) = kind.initiate(xywh.map(f64::from));
-        let mut track = Self {
+        let curr_feat = feat.and_then(|mut f| bot_sort::normalize_in_place(&mut f).then_some(f));
+        Self {
             kind,
             mean,
             cov,
@@ -155,14 +156,11 @@ impl Track {
             cls,
             angle,
             idx,
+            curr_feat,
             last_observation: [-1.0; 4],
             prev_score: score,
             ..Self::default()
-        };
-        if let Some(f) = feat {
-            track.update_features(f, 1.0);
         }
-        track
     }
 
     /// Take the frame, score, class, row and angle of a matched detection.
@@ -206,8 +204,9 @@ impl Track {
 
     /// `[x, y, w, h, angle]` of an oriented track.
     fn xywha(&self) -> Option<[f32; 5]> {
+        let a = self.angle?;
         let [x, y, w, h] = self.xywh().map(|v| v as f32);
-        self.angle.map(|a| [x, y, w, h, a])
+        Some([x, y, w, h, a])
     }
 
     /// `IoU` with another track, the probabilistic `IoU` for oriented boxes.
@@ -266,14 +265,16 @@ fn recovered(result: &Results, loose: &Results, thresh: f32) -> Vec<Row> {
         .collect()
 }
 
-/// Keep rows `idx` of every per-detection field of `result`.
-fn keep_rows(result: &mut Results, idx: &[usize]) {
-    let rows = |a: &Array2<f32>| a.select(Axis(0), idx);
-    if let Some(b) = &mut result.boxes {
-        *b = Boxes::new(rows(&b.data), b.orig_shape);
-    }
-    if let Some(o) = &mut result.obb {
-        *o = Obb::new(rows(&o.data), o.orig_shape);
+/// Keep rows `idx` of `masks` and `keypoints` (and `boxes`/`obb` when `boxes` is true).
+fn keep_rows(result: &mut Results, idx: &[usize], boxes: bool) {
+    if boxes {
+        let rows = |a: &Array2<f32>| a.select(Axis(0), idx);
+        if let Some(b) = &mut result.boxes {
+            *b = Boxes::new(rows(&b.data), b.orig_shape);
+        }
+        if let Some(o) = &mut result.obb {
+            *o = Obb::new(rows(&o.data), o.orig_shape);
+        }
     }
     if let Some(m) = &mut result.masks {
         *m = Masks::new(m.data.select(Axis(0), idx), m.orig_shape);
@@ -337,8 +338,13 @@ impl Tracker {
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
-        let reid = self.reid.take();
-        *self = Self::with_reid(self.config.clone(), reid);
+        self.tracked.clear();
+        self.lost.clear();
+        self.frame_id = 0;
+        self.last_id = 0;
+        if let Some(g) = &mut self.gmc {
+            *g = gmc::Gmc::default();
+        }
     }
 
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
@@ -416,21 +422,26 @@ impl Tracker {
             .copied()
             .chain(n..rows.len())
             .collect();
-        let crops: Vec<[f32; 4]> = order[..embedded].iter().map(|&i| rows[i].0).collect();
         let feats = match &mut self.reid {
-            Some(embed) => embed(&result.orig_img, &crops)?,
+            Some(embed) => {
+                let crops: Vec<[f32; 4]> = order[..embedded].iter().map(|&i| rows[i].0).collect();
+                embed(&result.orig_img, &crops)?
+            }
             None => Vec::new(),
         };
         // A recovered box has no row of its own and takes the last one, like index -1 does.
-        let det = |(k, &i): (usize, &usize)| {
-            Track::new(
-                kind,
-                rows[i],
-                i.min(n.saturating_sub(1)),
-                feats.get(k).and_then(Option::as_deref),
-            )
-        };
-        let dets: Vec<Track> = order.iter().enumerate().map(det).collect();
+        let mut feats = feats.into_iter();
+        let dets: Vec<Track> = order
+            .iter()
+            .map(|&i| {
+                Track::new(
+                    kind,
+                    rows[i],
+                    i.min(n.saturating_sub(1)),
+                    feats.next().flatten(),
+                )
+            })
+            .collect();
         if kind == TrackerType::TrackTrack {
             self.step_tracktrack(dets, (high.len(), low.len()), warp);
         } else {
@@ -453,25 +464,35 @@ impl Tracker {
             if self.tracked.iter().all(|t| t.activated) {
                 return None;
             }
-            keep_rows(result, &[]);
+            keep_rows(result, &[], true);
             return Some(Vec::new());
         }
         let idx: Vec<usize> = shown.iter().map(|t| t.idx).collect();
-        keep_rows(result, &idx);
+        keep_rows(result, &idx, false);
         let (h, w) = (result.orig_shape.0 as f32, result.orig_shape.1 as f32);
-        let tail = |t: &Track| [t.id as f32, t.score, t.cls];
         if let Some(b) = &mut result.boxes {
-            let rows = shown.iter().flat_map(|t| {
-                let xyxy = t.xyxy().into_iter().zip([w, h, w, h]);
-                xyxy.map(|(v, max)| v.clamp(0.0, max)).chain(tail(t))
-            });
-            let data = Array2::from_shape_vec((shown.len(), 7), rows.collect());
+            let mut rows = Vec::with_capacity(shown.len() * 7);
+            for t in &shown {
+                let [x1, y1, x2, y2] = t.xyxy();
+                rows.extend_from_slice(&[
+                    x1.clamp(0.0, w),
+                    y1.clamp(0.0, h),
+                    x2.clamp(0.0, w),
+                    y2.clamp(0.0, h),
+                    t.id as f32,
+                    t.score,
+                    t.cls,
+                ]);
+            }
+            let data = Array2::from_shape_vec((shown.len(), 7), rows);
             *b = Boxes::new(data.unwrap_or_default(), b.orig_shape);
         } else if let Some(o) = &mut result.obb {
-            let rows = shown
-                .iter()
-                .flat_map(|t| t.xywha().unwrap_or_default().into_iter().chain(tail(t)));
-            let data = Array2::from_shape_vec((shown.len(), 8), rows.collect());
+            let mut rows = Vec::with_capacity(shown.len() * 8);
+            for t in &shown {
+                let [x, y, bw, bh, a] = t.xywha().unwrap_or_default();
+                rows.extend_from_slice(&[x, y, bw, bh, a, t.id as f32, t.score, t.cls]);
+            }
+            let data = Array2::from_shape_vec((shown.len(), 8), rows);
             *o = Obb::new(data.unwrap_or_default(), o.orig_shape);
         }
         Some(idx)
@@ -484,11 +505,6 @@ impl Tracker {
         all.append(&mut self.lost);
         all.extend(dets);
         (all, n_t, n_l)
-    }
-
-    const fn next_id(&mut self) -> u64 {
-        self.last_id += 1;
-        self.last_id
     }
 }
 
