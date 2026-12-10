@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use image::ImageReader;
 use js_sys::{Float32Array, Uint32Array};
-use ndarray::Array3;
+use ndarray::{Array3, ArrayViewMut2, ShapeBuilder, s};
 use ort::AsPointer;
 use ort::environment::Environment;
 use ort::session::{RunOptions, Session};
@@ -43,7 +43,7 @@ use ultralytics_inference::preprocessing::{
 };
 use ultralytics_inference::results::{Results, Speed};
 use ultralytics_inference::utils::decode_image;
-use ultralytics_inference::visualizer::color::{COLORS, Color, Colormap, DepthViz};
+use ultralytics_inference::visualizer::color::{COLORS, Color};
 use ultralytics_inference::visualizer::skeleton::{
     KPT_COLOR_INDICES, LIMB_COLOR_INDICES, SKELETON,
 };
@@ -243,34 +243,39 @@ fn build_tflite_metadata(model_bytes: &[u8]) -> Result<ModelMetadata, JsError> {
     )
 }
 
-/// Build the original RGB image (HWC u8, for postprocess coordinate scaling) and
-/// the NCHW f32 input tensor. Classification center-crops, models that stretch their input
-/// scale-fill, every other model letterboxes. Shared by the ONNX and LiteRT paths.
+/// Build the NCHW f32 input tensor for `dynimg`. Classification center-crops, models that
+/// stretch their input scale-fill, every other model letterboxes. Shared by the ONNX and
+/// LiteRT paths.
 fn preprocess_image(
-    dynimg: image::DynamicImage,
+    dynimg: &image::DynamicImage,
     imgsz: (usize, usize),
     stride: u32,
     task: Task,
     rect: bool,
     scale_fill: bool,
-) -> (Array3<u8>, PreprocessResult) {
-    // Convert to RGB once and reuse it for both outputs: an RGBA canvas frame would
-    // otherwise be converted twice, and a decoded RGB image now moves without a copy.
-    let rgb = image::DynamicImage::ImageRgb8(dynimg.into_rgb8());
+) -> PreprocessResult {
     // Rectangular inference pads only up to the stride instead of to a square, so a 16:9
     // frame skips ~40% of its pixels. Only a letterboxing model that left its height and
     // width dynamic can accept the resulting shape; see `YoloModel::rect`.
     let target = if rect && task != Task::Classify && !scale_fill {
-        calculate_rect_size(rgb.width(), rgb.height(), imgsz, stride)
+        calculate_rect_size(dynimg.width(), dynimg.height(), imgsz, stride)
     } else {
         imgsz
     };
-    let pre = preprocess_for_task(&rgb, target, task, scale_fill, None);
-    let rgb = rgb.into_rgb8();
+    preprocess_for_task(dynimg, target, task, scale_fill, None)
+}
+
+/// Build the `Results.orig_img` array: full RGB HWC pixels when `need_pixels` is true
+/// (tracking GMC reads the frame), or a zero-channel shape carrier otherwise so
+/// postprocessing still sees `(height, width)` without allocating or copying pixel data.
+fn into_orig_img(dynimg: image::DynamicImage, need_pixels: bool) -> Array3<u8> {
+    if !need_pixels {
+        return Array3::zeros((dynimg.height() as usize, dynimg.width() as usize, 0));
+    }
+    let rgb = dynimg.into_rgb8();
     let (width, height) = rgb.dimensions();
-    let orig_img = Array3::from_shape_vec((height as usize, width as usize, 3), rgb.into_raw())
-        .expect("rgb buffer is height*width*3");
-    (orig_img, pre)
+    Array3::from_shape_vec((height as usize, width as usize, 3), rgb.into_raw())
+        .expect("rgb buffer is height*width*3")
 }
 
 /// Wrap a raw `width * height * 4` RGBA buffer (e.g. a canvas/webcam `ImageData`)
@@ -417,16 +422,8 @@ impl YoloModel {
     ) -> Result<JsValue, JsError> {
         let dynimg = decode_image(ImageReader::new(Cursor::new(image)))
             .map_err(err_ctx("failed to decode image"))?;
-        self.run(
-            dynimg,
-            conf,
-            iou,
-            classes,
-            colormap.parse().unwrap_or_default(),
-            depth_viz.parse().unwrap_or_default(),
-            tracker,
-        )
-        .await
+        self.run(dynimg, conf, iou, classes, &colormap, &depth_viz, tracker)
+            .await
     }
 
     /// Run inference on raw `RGBA` pixels (e.g. a canvas/webcam `ImageData`).
@@ -454,8 +451,8 @@ impl YoloModel {
             conf,
             iou,
             classes,
-            colormap.parse().unwrap_or_default(),
-            depth_viz.parse().unwrap_or_default(),
+            &colormap,
+            &depth_viz,
             tracker,
         )
         .await
@@ -575,23 +572,31 @@ impl YoloModel {
         conf: Option<f32>,
         iou: Option<f32>,
         classes: Option<Vec<u32>>,
-        colormap: Colormap,
-        viz: DepthViz,
+        colormap: &str,
+        depth_viz: &str,
         tracker: Option<String>,
     ) -> Result<JsValue, JsError> {
         let t_pre = now_ms();
 
-        let (orig_img, mut pre) = preprocess_image(
-            dynimg,
+        // Resolve the output dtype path before borrowing the session for inference.
+        let semantic_baked = self.semantic_baked();
+        let need_orig_img = tracker.is_some() && !semantic_baked;
+        // Convert to RGB once when tracking needs the pixel buffer; otherwise preprocess
+        // borrows RGB8/RGBA8 directly and skips allocating a full-frame RGB copy.
+        let dynimg = if need_orig_img {
+            image::DynamicImage::ImageRgb8(dynimg.into_rgb8())
+        } else {
+            dynimg
+        };
+        let mut pre = preprocess_image(
+            &dynimg,
             self.imgsz,
             self.metadata.stride,
             self.metadata.task,
             self.rect,
             self.metadata.scale_fill(),
         );
-
-        // Resolve the output dtype path before borrowing the session for inference.
-        let semantic_baked = self.semantic_baked();
+        let orig_img = into_orig_img(dynimg, need_orig_img);
 
         // The tensor actually fed to the model, which `rect` makes differ from `imgsz`.
         // `build_instance_masks` turns this into prototype-space crop coordinates.
@@ -642,11 +647,7 @@ impl YoloModel {
             );
             let mut results = filter_semantic_classes(results, &config);
             results.colors = Arc::clone(&self.metadata.colors);
-            let overlay = match tracker {
-                Some(t) => track(t, &mut results, None, &[])?,
-                None => Vec::new(),
-            };
-            (results, overlay)
+            (results, Vec::new())
         } else {
             // Borrow each output's data directly (no copy) and feed it to the shared
             // f32 postprocessor while `outputs` is still alive.
@@ -663,7 +664,14 @@ impl YoloModel {
             let frame = (&pre, orig_img, speed, inference_shape);
             decode_views(&self.metadata, tracker, views, &config, frame)?
         };
-        results_to_js(&results, self.metadata.task, colormap, viz, overlay, t_post)
+        results_to_js(
+            &results,
+            self.metadata.task,
+            colormap,
+            depth_viz,
+            overlay,
+            t_post,
+        )
     }
 }
 
@@ -671,8 +679,8 @@ impl YoloModel {
 struct PendingFrame {
     /// Letterbox geometry (scale/padding/orig_shape) for coordinate scaling.
     pre: PreprocessResult,
-    /// Original RGB image (HWC u8), needed for mask compositing.
-    orig_img: Array3<u8>,
+    /// Original frame; converted to RGB HWC only when `postprocess` runs a tracker.
+    dynimg: image::DynamicImage,
     /// Preprocess time in ms, for the `speed` breakdown.
     pre_ms: f64,
 }
@@ -785,8 +793,8 @@ impl YoloPipeline {
 
         // `rect: false` - the engine allocated its input tensor from `inputShape`, so the
         // shape has to stay put across frames.
-        let (orig_img, pre) = preprocess_image(
-            dynimg,
+        let pre = preprocess_image(
+            &dynimg,
             self.imgsz,
             self.metadata.stride,
             self.metadata.task,
@@ -801,7 +809,7 @@ impl YoloPipeline {
 
         self.pending = Some(PendingFrame {
             pre,
-            orig_img,
+            dynimg,
             pre_ms: now_ms() - t0,
         });
         Ok(out)
@@ -890,17 +898,18 @@ impl YoloPipeline {
 
         let config = make_config(conf, iou, classes, tracker.is_some());
         let tracker = load_tracker(&mut self.tracker, tracker)?;
+        let orig_img = into_orig_img(pending.dynimg, tracker.is_some());
         let inference_shape = (self.imgsz.0 as u32, self.imgsz.1 as u32);
         // Postprocess time is unknown until the call returns, so pass 0 here and
         // stamp the real duration onto the result afterwards (as the native path does).
         let speed = Speed::new(pending.pre_ms, inference_ms, 0.0);
-        let frame = (&pending.pre, pending.orig_img, speed, inference_shape);
+        let frame = (&pending.pre, orig_img, speed, inference_shape);
         let (results, overlay) = decode_views(&self.metadata, tracker, views, &config, frame)?;
         results_to_js(
             &results,
             self.metadata.task,
-            colormap.parse().unwrap_or_default(),
-            depth_viz.parse().unwrap_or_default(),
+            &colormap,
+            &depth_viz,
             overlay,
             t_post,
         )
@@ -1035,41 +1044,30 @@ fn denormalize_head(
     if !task.has_boxes() {
         return;
     }
-    if shape.len() != 3 || buf.is_empty() {
+    if shape.len() != 3 {
         return;
     }
     let (d1, d2) = (shape[1], shape[2]);
-    // Channel-major [1, C, N] when C <= N (e.g. [1, 84, 8400]); else [1, N, C].
-    let channel_major = d1 <= d2;
-    let (n, c_count) = if channel_major { (d2, d1) } else { (d1, d2) };
+    // Channel-major [1, C, N] when C <= N (e.g. [1, 84, 8400]); else [1, N, C]. Either way
+    // view it as `[C, N]`, so channel `c` is `view.row(c)`.
+    let (c_count, n) = if d1 <= d2 { (d1, d2) } else { (d2, d1) };
     if c_count < 4 || n == 0 {
         return;
     }
-    let idx = |c: usize, p: usize| {
-        if channel_major {
-            c * n + p
-        } else {
-            p * c_count + c
-        }
+    let Ok(mut view) = ArrayViewMut2::from_shape((c_count, n).set_f(d1 > d2), buf) else {
+        return;
     };
 
     // Only scale when coords look normalized, so a pixel-coord export is untouched.
-    let mut max_coord = 0.0f32;
-    for p in 0..n {
-        for c in 0..4 {
-            max_coord = max_coord.max(buf[idx(c, p)].abs());
-        }
-    }
-    if max_coord > 2.0 {
+    if view.slice(s![..4, ..]).iter().any(|v| v.abs() > 2.0) {
         return;
     }
 
     // cx, w scale by width; cy, h scale by height. imgsz is (height, width).
     let (w, h) = (imgsz.1 as f32, imgsz.0 as f32);
-    for (c, &m) in [w, h, w, h].iter().enumerate() {
-        for p in 0..n {
-            buf[idx(c, p)] *= m;
-        }
+    let mut scale = |c: usize, m: f32| view.row_mut(c).map_inplace(|v| *v *= m);
+    for (c, m) in [w, h, w, h].into_iter().enumerate() {
+        scale(c, m);
     }
 
     // Pose: keypoint x/y (confidence untouched). The keypoint block follows the
@@ -1081,12 +1079,9 @@ fn denormalize_head(
         let start = c_count.saturating_sub(nkpt * ndim);
         for k in 0..nkpt {
             let xc = start + k * ndim;
-            let yc = xc + 1;
-            if yc < c_count {
-                for p in 0..n {
-                    buf[idx(xc, p)] *= w;
-                    buf[idx(yc, p)] *= h;
-                }
+            if xc + 1 < c_count {
+                scale(xc, w);
+                scale(xc + 1, h);
             }
         }
     }
@@ -1114,13 +1109,19 @@ fn to_js<T: Serialize>(value: &T, what: &str) -> Result<JsValue, JsError> {
 fn results_to_js(
     results: &Results,
     task: Task,
-    colormap: Colormap,
-    viz: DepthViz,
+    colormap: &str,
+    depth_viz: &str,
     overlay: Vec<u8>,
     t_post: f64,
 ) -> Result<JsValue, JsError> {
     let value = to_js(
-        &JsResults::from_results(results, task, colormap, viz, overlay),
+        &JsResults::from_results(
+            results,
+            task,
+            colormap.parse().unwrap_or_default(),
+            depth_viz.parse().unwrap_or_default(),
+            overlay,
+        ),
         "results",
     )?;
     let speed = js_sys::Reflect::get(&value, &JsValue::from_str("speed"))

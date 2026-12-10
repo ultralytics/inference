@@ -386,7 +386,7 @@ fn draw_depth_map(
     }
     let alpha = alpha.clamp(0.0, 1.0);
     let inv_alpha = 1.0 - alpha;
-    let colorizer = depth.colorizer(colormap, viz);
+    let colorizer = depth.colorizer(colormap, viz, None);
     let data = depth.data.as_standard_layout();
     let src = data.as_slice().expect("standard layout is contiguous");
     // Fuse colorization and blending into one pass over pixel chunks so no full-frame RGB buffer

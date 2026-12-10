@@ -136,9 +136,10 @@ impl DepthMap {
         Self { data, orig_shape }
     }
 
-    /// `(min, max)` over the valid (`> 0`) depth pixels in one pass, or `None` if there are none.
-    /// Eight independent lanes let the compiler vectorize the scan.
-    fn valid_range(&self) -> Option<(f32, f32)> {
+    /// Minimum and maximum depth in meters over valid (`> 0`) pixels in one pass, or `None`
+    /// if there are none. Eight independent lanes let the compiler vectorize the scan.
+    #[must_use]
+    pub fn range(&self) -> Option<(f32, f32)> {
         const LANES: usize = 8;
         let scan = |lo: &mut [f32; LANES], hi: &mut [f32; LANES], chunk: &[f32]| {
             for (i, &v) in chunk.iter().enumerate() {
@@ -149,10 +150,7 @@ impl DepthMap {
         };
         let (mut lo, mut hi) = ([f32::INFINITY; LANES], [f32::NEG_INFINITY; LANES]);
         let data = self.data.as_standard_layout();
-        let (chunks, rest) = data
-            .as_slice()
-            .expect("standard layout is contiguous")
-            .as_chunks::<LANES>();
+        let (chunks, rest) = data.as_slice().unwrap_or(&[]).as_chunks::<LANES>();
         for chunk in chunks {
             scan(&mut lo, &mut hi, chunk);
         }
@@ -165,32 +163,29 @@ impl DepthMap {
     /// Minimum depth in meters over valid (`> 0`) pixels, or `None` if there are none.
     #[must_use]
     pub fn min_depth(&self) -> Option<f32> {
-        self.valid_range().map(|(lo, _)| lo)
+        self.range().map(|(lo, _)| lo)
     }
 
     /// Maximum depth in meters over valid (`> 0`) pixels, or `None` if there are none.
     #[must_use]
     pub fn max_depth(&self) -> Option<f32> {
-        self.valid_range().map(|(_, hi)| hi)
+        self.range().map(|(_, hi)| hi)
     }
 
-    /// Color-normalization range `(min, max)` for visualization: the valid-pixel span,
-    /// widened so `max > min`, falling back to `(0.0, 1.0)` when no pixels are valid.
-    fn value_range(&self) -> (f32, f32) {
-        match self.valid_range() {
-            Some((lo, hi)) if hi > lo => (lo, hi),
-            Some((lo, _)) => (lo, lo + 1e-6),
-            None => (0.0, 1.0),
-        }
-    }
-
-    /// Build a per-pixel colorizer for `colormap` and normalization `viz`, or `None` when
-    /// `Disparity` finds no valid (`> 0`) pixels (every pixel colorizes to black).
-    pub(crate) fn colorizer(&self, colormap: Colormap, viz: DepthViz) -> Option<DepthColorizer> {
+    /// Build a per-pixel colorizer for `colormap` and normalization `viz`, or `None` when no
+    /// pixel is valid (`> 0`), so every pixel colorizes to black. `Metric` uses `range` when
+    /// given instead of rescanning the map.
+    pub(crate) fn colorizer(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+    ) -> Option<DepthColorizer> {
         let (lo, inv, disparity) = match viz {
             DepthViz::Metric => {
-                let (vmin, vmax) = self.value_range();
-                (vmin, 1.0 / (vmax - vmin), false)
+                let (vmin, vmax) = range.or_else(|| self.range())?;
+                let span = if vmax > vmin { vmax - vmin } else { 1e-6 };
+                (vmin, 1.0 / span, false)
             }
             DepthViz::Disparity => {
                 let (lo, hi) = disparity_percentiles(&self.data)?;
@@ -213,16 +208,43 @@ impl DepthMap {
     /// warm and single-pixel outliers no longer wash out the range.
     #[must_use]
     pub fn colorize(&self, colormap: Colormap, viz: DepthViz) -> Vec<[u8; 3]> {
+        self.colorize_with(colormap, viz, None, |rgb| rgb)
+    }
+
+    /// Colorize into row-major opaque RGBA bytes (`H*W*4`), invalid (`<= 0`) pixels black.
+    ///
+    /// Pass a precomputed [`range`](Self::range) to avoid rescanning the map under
+    /// [`DepthViz::Metric`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn colorize_rgba_with_range(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+    ) -> Vec<u8> {
+        self.colorize_with(colormap, viz, range, |[r, g, b]| [r, g, b, 255])
+            .into_flattened()
+    }
+
+    /// Colorize every pixel and `pack` its RGB color into the output type.
+    fn colorize_with<T: Copy + Send + Sync>(
+        &self,
+        colormap: Colormap,
+        viz: DepthViz,
+        range: Option<(f32, f32)>,
+        pack: impl Fn([u8; 3]) -> T + Sync,
+    ) -> Vec<T> {
         let data = &self.data;
-        let black = [0u8; 3];
-        let Some(colorizer) = self.colorizer(colormap, viz) else {
+        let black = pack([0, 0, 0]);
+        let Some(colorizer) = self.colorizer(colormap, viz, range) else {
             return vec![black; data.len()];
         };
         // Per-pixel colormap sampling over a full frame (590k pixels at 768x768), so it is
         // worth spreading across cores; `crate::parallel` is sequential on wasm.
         let Some(src) = data.as_slice() else {
             // Non-contiguous storage cannot be chunked; fall back to the sequential map.
-            return data.iter().map(|&d| colorizer.sample(d)).collect();
+            return data.iter().map(|&d| pack(colorizer.sample(d))).collect();
         };
         let mut out = vec![black; src.len()];
         out.par_chunks_mut(COLORIZE_CHUNK)
@@ -230,7 +252,7 @@ impl DepthMap {
             .for_each(|(c, dst)| {
                 let base = c * COLORIZE_CHUNK;
                 for (px, &d) in dst.iter_mut().zip(&src[base..]) {
-                    *px = colorizer.sample(d);
+                    *px = pack(colorizer.sample(d));
                 }
             });
         out
@@ -502,7 +524,7 @@ impl Results {
         }
 
         if let Some(ref depth) = self.depth {
-            return match depth.valid_range() {
+            return match depth.range() {
                 Some((lo, hi)) => format!("depth {lo:.2}-{hi:.2}m"),
                 None => "depth (no valid pixels)".to_string(),
             };
@@ -1537,10 +1559,10 @@ mod tests {
         );
         let map = ndarray::Array2::from_shape_vec((7, 13), values.clone()).unwrap();
         let depth = DepthMap::new(map.clone(), (7, 13));
-        assert_eq!(depth.valid_range(), Some(expected));
+        assert_eq!(depth.range(), Some(expected));
         // A transposed view is not contiguous, so it takes the copying path.
         let strided = DepthMap::new(map.reversed_axes(), (13, 7));
-        assert_eq!(strided.valid_range(), Some(expected));
+        assert_eq!(strided.range(), Some(expected));
     }
 
     #[test]

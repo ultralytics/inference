@@ -305,7 +305,7 @@ fn tensor(
         };
         let (cw, ch) = crop.dimensions();
         let size = (height as usize, w as usize);
-        let t = fused_zerocopy_preprocess(crop.as_raw(), cw, ch, size, &geom);
+        let t = fused_zerocopy_preprocess::<3>(crop.as_raw(), cw, ch, size, &geom);
         for c in 0..3 {
             let src = t.slice(s![0, if bgr { 2 - c } else { c }, .., ..]);
             batch

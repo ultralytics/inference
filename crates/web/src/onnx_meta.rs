@@ -103,6 +103,15 @@ const FLOAT: u64 = 1;
 /// ONNX `TensorProto.DataType` of a float16 tensor.
 const FLOAT16: u64 = 10;
 
+/// The `TypeProto.Tensor` of a float16 tensor `ValueInfoProto`, `None` for any other type.
+fn f16_tensor_type(info: &[u8]) -> Option<&[u8]> {
+    // `ValueInfoProto.type` (2) -> `TypeProto.tensor_type` (1).
+    let tensor = bytes_field(bytes_field(info, 2)?, 1)?;
+    fields(tensor)
+        .any(|(f, value, _)| f == 1 && matches!(value, Value::Varint(FLOAT16)))
+        .then_some(tensor)
+}
+
 /// Rewrite a model whose graph inputs or outputs are float16 (e.g. a `quantize=16` export
 /// made on a GPU) to take and return float32, converting each such tensor with a `Cast` node
 /// at the graph boundary while the graph itself stays float16.
@@ -121,6 +130,17 @@ pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
             _ => None,
         })
         .collect();
+    // `GraphProto.input` (11) not backed by an initializer, and `GraphProto.output` (12).
+    let is_io = |field, info| {
+        field == 12
+            || field == 11 && !bytes_field(info, 1).is_some_and(|n| initializers.contains(n))
+    };
+    // Most models have float32 I/O: return before copying anything.
+    if !fields(graph).any(|(field, value, _)| {
+        matches!(value, Value::Bytes(info) if is_io(field, info) && f16_tensor_type(info).is_some())
+    }) {
+        return None;
+    }
     // Every value name in the graph (node outputs, inputs, outputs, value infos and
     // initializers), so a rename cannot clash with one; each rename joins it as it is made.
     let mut taken: HashSet<Vec<u8>> = initializers.iter().map(|n| n.to_vec()).collect();
@@ -138,15 +158,8 @@ pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
     // topologically sorted; every other graph field is copied unchanged.
     let (mut head, mut body, mut tail) = (Vec::new(), Vec::new(), Vec::new());
     for (field, value, raw) in fields(graph) {
-        // `GraphProto.input` (11) and `GraphProto.output` (12).
         let rewritten = match value {
-            Value::Bytes(info)
-                if field == 12
-                    || field == 11
-                        && !bytes_field(info, 1).is_some_and(|n| initializers.contains(n)) =>
-            {
-                f32_value_info(info, &mut taken)
-            }
+            Value::Bytes(info) if is_io(field, info) => f32_value_info(info, &mut taken),
             _ => None,
         };
         let Some((name, renamed, info)) = rewritten else {
@@ -159,9 +172,6 @@ pub(crate) fn with_f32_io(model: &[u8]) -> Option<Vec<u8>> {
         } else {
             write_bytes(&mut tail, 1, &cast_node(name, &renamed, FLOAT));
         }
-    }
-    if head.is_empty() && tail.is_empty() {
-        return None;
     }
     head.extend(body);
     head.extend(tail);
@@ -184,11 +194,7 @@ fn f32_value_info<'a>(
     taken: &mut HashSet<Vec<u8>>,
 ) -> Option<(&'a [u8], Vec<u8>, Vec<u8>)> {
     let name = bytes_field(info, 1)?;
-    // `ValueInfoProto.type` (2) -> `TypeProto.tensor_type` (1).
-    let tensor = bytes_field(bytes_field(info, 2)?, 1)?;
-    if !fields(tensor).any(|(f, value, _)| f == 1 && matches!(value, Value::Varint(FLOAT16))) {
-        return None;
-    }
+    let tensor = f16_tensor_type(info)?;
     // `TypeProto.Tensor`: the float32 `elem_type` (1) plus the original shape.
     let mut tensor_f32 = Vec::new();
     write_int(&mut tensor_f32, 1, FLOAT);

@@ -72,7 +72,7 @@ const LUT_CACHE_SIZE: usize = 8;
 /// X LUT entry: (`x0_byte_offset`, `x1_byte_offset`, 1-fx, fx) using 11-bit fixed-point
 /// weights matching `OpenCV`'s `INTER_LINEAR` coordinate mapping.
 type XLutEntry = (usize, usize, i32, i32);
-type XLutKey = (u32, u32);
+type XLutKey = (u32, u32, usize);
 
 thread_local! {
     static X_LUT_CACHE: RefCell<LruCache<XLutKey, Arc<Vec<XLutEntry>>>> =
@@ -192,10 +192,13 @@ fn build_preprocess_result(
     let (orig_width, orig_height) = image.dimensions();
     let (geom, scale) = LetterboxGeometry::compute(orig_width, orig_height, target_size, stretch);
 
-    // Borrow the samples of an RGB8 image; any other layout converts a copy, dropped here.
-    let tensor = {
+    // Borrow the samples of an RGB8 or RGBA8 image; any other layout converts a copy,
+    // dropped here.
+    let tensor = if let DynamicImage::ImageRgba8(rgba) = image {
+        fused_zerocopy_preprocess::<4>(rgba.as_raw(), orig_width, orig_height, target_size, &geom)
+    } else {
         let rgb = as_rgb8(image);
-        fused_zerocopy_preprocess(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
+        fused_zerocopy_preprocess::<3>(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
     };
 
     let tensor_f16 = (quantize == Some(Quantization::Fp16)).then(|| tensor_f32_to_f16(&tensor));
@@ -287,8 +290,8 @@ pub fn preprocess_image_stretch(
 /// Weight computation matches `OpenCV`'s `resize.cpp`: the ratio is `1 / (dst_w / src_w)` in
 /// f64, the source position is cast to f32, and `cbuf[0] = saturate_cast<short>((1-fx) * 2048)`
 /// rounds half-to-even, with `cbuf[1] = 2048 - cbuf[0]`.
-fn get_or_compute_x_lut(src_w: u32, dst_w: u32) -> Arc<Vec<XLutEntry>> {
-    let key = (src_w, dst_w);
+fn get_or_compute_x_lut(src_w: u32, dst_w: u32, channels: usize) -> Arc<Vec<XLutEntry>> {
+    let key = (src_w, dst_w, channels);
 
     X_LUT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -310,8 +313,8 @@ fn get_or_compute_x_lut(src_w: u32, dst_w: u32) -> Arc<Vec<XLutEntry>> {
                     let fx_f = sx - x0 as f32;
                     let fx_inv = ((1.0 - fx_f) * SCALE_INT as f32).round_ties_even() as i32;
                     let fx = SCALE_INT - fx_inv;
-                    let x0c = x0.clamp(0, src_w_max) as usize * 3;
-                    let x1c = (x0 + 1).clamp(0, src_w_max) as usize * 3;
+                    let x0c = x0.clamp(0, src_w_max) as usize * channels;
+                    let x1c = (x0 + 1).clamp(0, src_w_max) as usize * channels;
                     (x0c, x1c, fx_inv, fx)
                 })
                 .collect(),
@@ -325,8 +328,9 @@ fn get_or_compute_x_lut(src_w: u32, dst_w: u32) -> Arc<Vec<XLutEntry>> {
 /// Zero-copy fused preprocessing for maximum performance.
 ///
 /// Combines bilinear resize, letterbox padding, and NCHW normalization
-/// in a single memory pass with parallel row processing.
-pub(crate) fn fused_zerocopy_preprocess(
+/// in a single memory pass with parallel row processing. Reads the first 3 channels of an
+/// interleaved `CH`-channel source (`3` = RGB, `4` = RGBA).
+pub(crate) fn fused_zerocopy_preprocess<const CH: usize>(
     src_raw: &[u8],
     src_w: u32,
     src_h: u32,
@@ -355,7 +359,7 @@ pub(crate) fn fused_zerocopy_preprocess(
     }
 
     let channel_size = dst_h * dst_w;
-    let src_stride = (src_w * 3) as usize;
+    let src_stride = src_w as usize * CH;
 
     // ALLOCATE UNINITIALIZED: Saves ~0.2ms by not zeroing memory
     let mut tensor: Array4<MaybeUninit<f32>> = Array4::uninit((1, 3, dst_h, dst_w));
@@ -364,7 +368,7 @@ pub(crate) fn fused_zerocopy_preprocess(
     // Use AtomicPtr for thread-safe pointer sharing (each thread writes to disjoint rows)
     let atomic_ptr = AtomicPtr::new(out_ptr);
 
-    let x_lut = get_or_compute_x_lut(src_w, new_width);
+    let x_lut = get_or_compute_x_lut(src_w, new_width, CH);
     let scale_y = 1.0 / (f64::from(new_height) / f64::from(src_h));
     let src_h_max = (src_h - 1) as i32;
 
@@ -422,7 +426,7 @@ pub(crate) fn fused_zerocopy_preprocess(
                     let out =
                         std::slice::from_raw_parts_mut(row.add(pad_left_usize), new_width_usize);
                     for (x, o) in out.iter_mut().enumerate() {
-                        *o = f32::from(*p0.add(3 * x + c)) * INV_255;
+                        *o = f32::from(*p0.add(CH * x + c)) * INV_255;
                     }
                 }
             } else {
@@ -1016,6 +1020,19 @@ mod tests {
         let a = preprocess_image(&img, (320, 320), 32);
         let b = preprocess_image(&img, (320, 320), 32);
         assert_eq!(a.tensor.dim(), b.tensor.dim());
+    }
+
+    #[test]
+    fn test_preprocess_rgba_matches_rgb() {
+        for (w, h, target) in [(17, 13, (32, 32)), (32, 32, (32, 32))] {
+            let rgba = image::RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([(x * 13) as u8, (y * 19) as u8, ((x + y) * 7) as u8, 123])
+            });
+            let rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+            let a = preprocess_image(&DynamicImage::ImageRgba8(rgba), target, 32);
+            let b = preprocess_image(&DynamicImage::ImageRgb8(rgb), target, 32);
+            assert_eq!(a.tensor, b.tensor);
+        }
     }
 
     #[test]
