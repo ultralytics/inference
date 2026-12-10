@@ -100,15 +100,32 @@ impl SemanticMask {
     /// [`IGNORE`](Self::IGNORE)).
     #[must_use]
     pub fn class_ids(&self) -> Vec<usize> {
-        let mut seen = vec![false; usize::from(u16::MAX) + 1];
-        for &v in &self.data {
-            seen[usize::from(v)] = true;
+        let mut seen = [0u64; 1024];
+        let mut mark = |v: u16| {
+            let i = usize::from(v);
+            seen[i >> 6] |= 1u64 << (i & 63);
+        };
+        if let Some(slice) = self.data.as_slice() {
+            for &v in slice {
+                mark(v);
+            }
+        } else {
+            for &v in &self.data {
+                mark(v);
+            }
         }
-        seen[usize::from(Self::IGNORE)] = false;
-        seen.iter()
-            .enumerate()
-            .filter_map(|(i, &present)| if present { Some(i) } else { None })
-            .collect()
+        let ignore = usize::from(Self::IGNORE);
+        seen[ignore >> 6] &= !(1u64 << (ignore & 63));
+        let mut ids = Vec::new();
+        for (word_idx, &word) in seen.iter().enumerate() {
+            let mut w = word;
+            let base = word_idx << 6;
+            while w != 0 {
+                ids.push(base + w.trailing_zeros() as usize);
+                w &= w - 1;
+            }
+        }
+        ids
     }
 }
 
@@ -256,45 +273,68 @@ fn locate(hist: &[u32], mut rank: usize) -> (usize, usize) {
 /// Return the 2nd and 98th percentiles of the inverse depth `1/d` over the positive samples
 /// (`None` when there are none).
 ///
-/// Positive floats order like their bit patterns, so two counting passes (top 16 bits, then
-/// the low 16 bits inside the bins holding the two ranks) find the exact values without
-/// copying or partitioning the frame.
+/// Positive floats order like their bit patterns with sign bit 0, and `1/d` is monotonically
+/// non-increasing for `d > 0`. Two counting passes over `d.to_bits()` (top 15 bits, then the
+/// low 16 bits of the bins holding the reversed ranks `n - 1 - k`) find the exact depths and
+/// only compute the two final reciprocals.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
 fn disparity_percentiles(data: &ndarray::Array2<f32>) -> Option<(f32, f32)> {
-    let bits = |d: f32| (1.0 / d).to_bits();
-    let valid = || data.iter().copied().filter(|&d| d > 0.0);
-    let mut high = vec![0u32; 1 << 16];
-    for d in valid() {
-        high[(bits(d) >> 16) as usize] += 1;
+    let layout = data.as_standard_layout();
+    let slice = layout.as_slice().expect("standard layout is contiguous");
+    let mut high = vec![0u32; 1 << 15];
+    let mut n = 0usize;
+    for &d in slice {
+        if d > 0.0 {
+            high[(d.to_bits() >> 16) as usize] += 1;
+            n += 1;
+        }
     }
-    let n: usize = high.iter().map(|&c| c as usize).sum();
     if n == 0 {
         return None;
     }
     let idx = |p: f32| ((p * (n - 1) as f32).round() as usize).min(n - 1);
-    let ((lo_bin, lo_rank), (hi_bin, hi_rank)) =
-        (locate(&high, idx(0.02)), locate(&high, idx(0.98)));
-    let mut lo_low = vec![0u32; 1 << 16];
-    let mut hi_low = vec![0u32; 1 << 16];
-    for b in valid().map(bits) {
-        if (b >> 16) as usize == lo_bin {
-            lo_low[(b & 0xFFFF) as usize] += 1;
-        }
-        if (b >> 16) as usize == hi_bin {
-            hi_low[(b & 0xFFFF) as usize] += 1;
-        }
-    }
+    let (lo_bin, lo_rank) = locate(&high, n - 1 - idx(0.98));
+    let (hi_bin, hi_rank) = locate(&high, n - 1 - idx(0.02));
     let value = |bin: usize, low: &[u32], rank: usize| {
         f32::from_bits(((bin as u32) << 16) | locate(low, rank).0 as u32)
     };
-    Some((
-        value(lo_bin, &lo_low, lo_rank),
-        value(hi_bin, &hi_low, hi_rank),
-    ))
+    let (lo_d, hi_d) = if lo_bin == hi_bin {
+        let mut low = vec![0u32; 1 << 16];
+        let target = lo_bin as u32;
+        for &d in slice {
+            if d > 0.0 {
+                let b = d.to_bits();
+                if (b >> 16) == target {
+                    low[(b & 0xFFFF) as usize] += 1;
+                }
+            }
+        }
+        (value(lo_bin, &low, lo_rank), value(hi_bin, &low, hi_rank))
+    } else {
+        let mut lo_low = vec![0u32; 1 << 16];
+        let mut hi_low = vec![0u32; 1 << 16];
+        let (lo_target, hi_target) = (lo_bin as u32, hi_bin as u32);
+        for &d in slice {
+            if d > 0.0 {
+                let b = d.to_bits();
+                let top = b >> 16;
+                if top == lo_target {
+                    lo_low[(b & 0xFFFF) as usize] += 1;
+                } else if top == hi_target {
+                    hi_low[(b & 0xFFFF) as usize] += 1;
+                }
+            }
+        }
+        (
+            value(lo_bin, &lo_low, lo_rank),
+            value(hi_bin, &hi_low, hi_rank),
+        )
+    };
+    Some((1.0 / hi_d, 1.0 / lo_d))
 }
 
 /// Main results container for YOLO inference.
@@ -1467,6 +1507,18 @@ mod tests {
         assert_eq!(results.len(), 0);
         assert!(results.is_empty());
         assert_eq!(results.semantic_mask.as_ref().unwrap().classes_present(), 3);
+
+        // Word-boundary IDs, max valid ID, IGNORE exclusion, and non-contiguous storage.
+        let boundary = array![[0u16, 63, 64], [127, u16::MAX - 1, SemanticMask::IGNORE]];
+        let expected = vec![0, 63, 64, 127, usize::from(u16::MAX) - 1];
+        assert_eq!(
+            SemanticMask::new(boundary.clone(), (2, 3)).class_ids(),
+            expected
+        );
+        assert_eq!(
+            SemanticMask::new(boundary.reversed_axes(), (3, 2)).class_ids(),
+            expected
+        );
     }
 
     #[test]
@@ -1514,24 +1566,78 @@ mod tests {
         clippy::cast_sign_loss
     )]
     fn test_disparity_percentiles_match_a_full_sort() {
-        // Pseudo-random depths with invalid (non-positive) samples mixed in.
+        let expected = |data: &ndarray::Array2<f32>| -> Option<(f32, f32)> {
+            let mut sorted: Vec<f32> = data
+                .iter()
+                .copied()
+                .filter(|&d| d > 0.0)
+                .map(|d| 1.0 / d)
+                .collect();
+            if sorted.is_empty() {
+                return None;
+            }
+            sorted.sort_by(f32::total_cmp);
+            let n = sorted.len();
+            let at = |p: f32| sorted[((p * (n - 1) as f32).round() as usize).min(n - 1)];
+            Some((at(0.02), at(0.98)))
+        };
+        let check = |label: &str, data: &ndarray::Array2<f32>| {
+            let got = disparity_percentiles(data);
+            let exp = expected(data);
+            assert_eq!(
+                got.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                exp.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                "{label}: got {got:?}, expected {exp:?}"
+            );
+        };
+
+        // Pseudo-random depths with invalid (non-positive) samples mixed in, plus strided view.
         let depths: Vec<f32> = (0..5000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 8) as f32 / 4000.0 - 1.0)
             .collect();
-        let mut sorted: Vec<f32> = depths
-            .iter()
-            .filter(|&&d| d > 0.0)
-            .map(|&d| 1.0 / d)
-            .collect();
-        sorted.sort_by(f32::total_cmp);
-        let n = sorted.len();
-        let at = |p: f32| sorted[((p * (n - 1) as f32).round() as usize).min(n - 1)];
+        let grid = ndarray::Array2::from_shape_vec((50, 100), depths).unwrap();
+        check("random", &grid);
+        check("strided", &grid.reversed_axes());
 
-        let (lo, hi) =
-            disparity_percentiles(&ndarray::Array2::from_shape_vec((50, 100), depths).unwrap())
-                .unwrap();
-        assert_eq!((lo, hi), (at(0.02), at(0.98)));
-        assert!(disparity_percentiles(&ndarray::array![[0.0, -1.0]]).is_none());
+        // Empty and all-invalid inputs.
+        check("empty", &Array2::zeros((0, 0)));
+        check(
+            "invalid",
+            &ndarray::array![[0.0, -0.0, -1.0, f32::NEG_INFINITY, f32::NAN]],
+        );
+
+        // Single valid value and same-high-bin distribution (shared low histogram).
+        check("single", &ndarray::array![[0.0, 4.0, f32::NAN]]);
+        let narrow: Vec<f32> = (0..100).map(|i| (i as f32).mul_add(1e-4, 2.0)).collect();
+        check(
+            "same high bin",
+            &Array2::from_shape_vec((10, 10), narrow).unwrap(),
+        );
+
+        // Ties and asymmetric rounding rank (n = 26: round(0.02*25)=1, round(0.98*25)=25).
+        check("all ties", &Array2::from_elem((5, 5), 3.0));
+        let asym: Vec<f32> = (1..=26).map(|i| i as f32).collect();
+        check(
+            "asymmetric rounding",
+            &Array2::from_shape_vec((2, 13), asym).unwrap(),
+        );
+
+        // Extreme IEEE 754 values: subnormals (including overflow to +inf), +inf, MAX, NaN, <= 0.
+        let extremes = ndarray::array![[
+            f32::from_bits(1),
+            f32::from_bits(2),
+            f32::from_bits(0x7FFF),
+            f32::MIN_POSITIVE,
+            1.0,
+            1.0,
+            f32::MAX,
+            f32::INFINITY,
+            0.0,
+            -0.0,
+            -2.0,
+            f32::NAN,
+        ]];
+        check("extremes", &extremes);
     }
 
     #[test]
