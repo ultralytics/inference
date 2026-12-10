@@ -75,6 +75,15 @@ name = "config"
 name = "tasks"
 
 [[example]]
+name = "ocr"
+
+[[example]]
+name = "batch"
+
+[[example]]
+name = "tile"
+
+[[example]]
 name = "annotate"
 required-features = ["annotate"]
 
