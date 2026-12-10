@@ -273,63 +273,30 @@ fn postprocess_detect(
     results
 }
 
-/// Infer `(num_classes, num_preds, transposed)` from a 2D shape with no metadata: the smaller
-/// dimension is the feature count.
-fn infer_detect_shape(a: usize, b: usize) -> (usize, usize, bool) {
-    let (num_features, num_preds, transposed) = if a < b { (a, b, false) } else { (b, a, true) };
-    (num_features.saturating_sub(4).max(1), num_preds, transposed)
-}
-
 /// Parse detection output shape to determine format.
 ///
 /// Derives class count from output shape when metadata is missing (`expected_classes` == 0).
-/// YOLO outputs are either [1, `num_features`, `num_preds`] or [1, `num_preds`, `num_features`]
-/// where `num_features` = 4 (bbox) + `num_classes`.
+/// YOLO outputs are either `[1, num_features, num_preds]` or `[1, num_preds, num_features]`
+/// (or their 2D equivalents) where `num_features` = 4 (bbox) + `num_classes`.
 fn parse_detect_shape(shape: &[usize], expected_classes: usize) -> (usize, usize, bool) {
-    match shape.len() {
-        2 => {
-            // [num_preds, num_features] or [num_features, num_preds]
-            let (a, b) = (shape[0], shape[1]);
-            // Handle edge case where either dimension is less than 4
-            if a < 4 && b < 4 {
-                return (expected_classes.max(1), 0, false);
-            }
-            // When metadata is missing, infer from shape:
-            // The smaller dimension (if >= 5) is likely num_features, larger is num_preds
-            if expected_classes == 0 {
-                // No metadata - infer from shape
-                return infer_detect_shape(a, b);
-            }
-            if a == 4 + expected_classes || (a >= 4 && a > b) {
-                // [num_features, num_preds]
-                (a.saturating_sub(4), b, false)
-            } else {
-                // [num_preds, num_features]
-                (b.saturating_sub(4), a, true)
-            }
-        }
-        3 => {
-            // [batch, ...] - ignore batch dimension
-            let (a, b) = (shape[1], shape[2]);
-            // Handle edge case where num_predictions is 0 or very small
-            if b == 0 || a < 4 {
-                return (expected_classes.max(1), 0, false);
-            }
-            // When metadata is missing, infer from shape
-            if expected_classes == 0 {
-                // No metadata - infer from shape
-                // Typically num_features < num_preds (e.g., 84 < 8400)
-                return infer_detect_shape(a, b);
-            }
-            if a == 4 + expected_classes || (expected_classes > 0 && a < b) {
-                // [1, num_features, num_preds]
-                (a.saturating_sub(4), b, false)
-            } else {
-                // [1, num_preds, num_features]
-                (b.saturating_sub(4), a, true)
-            }
-        }
-        _ => (expected_classes.max(1), 0, false),
+    let ([a, b] | [_, a, b]) = *shape else {
+        return (expected_classes.max(1), 0, false);
+    };
+    if a == 0 || b == 0 || (a < 4 && b < 4) {
+        return (expected_classes.max(1), 0, false);
+    }
+    if expected_classes == 0 {
+        let (num_features, num_preds, transposed) = if a >= 4 && (b < 4 || a < b) {
+            (a, b, false)
+        } else {
+            (b, a, true)
+        };
+        return (num_features.saturating_sub(4).max(1), num_preds, transposed);
+    }
+    if a == 4 + expected_classes || (b != 4 + expected_classes && a >= 4 && (b < 4 || a < b)) {
+        (a.saturating_sub(4), b, false)
+    } else {
+        (b.saturating_sub(4), a, true)
     }
 }
 
@@ -431,10 +398,10 @@ fn best_scores<T>(
     mut build: impl FnMut(usize, f32, usize) -> T,
 ) -> Vec<T> {
     let conf_thresh = config.confidence_threshold;
+    let conf_v = f32x8::splat(conf_thresh);
     let mut out = Vec::new();
     if is_transposed {
         // Layout [pred, feat]: skip each block of 8 classes that has no score above threshold.
-        let conf_v = f32x8::splat(conf_thresh);
         for (idx, row) in output
             .chunks_exact(row_stride)
             .take(num_predictions)
@@ -462,14 +429,30 @@ fn best_scores<T>(
             }
         }
     } else {
+        // Layout [feat, pred]: skip each block of 8 predictions with no score above threshold.
         let mut max_scores = vec![conf_thresh; num_predictions];
         let mut max_classes = vec![0usize; num_predictions];
+        let (score_blocks, score_rest) = max_scores.as_chunks_mut::<8>();
+        let (class_blocks, class_rest) = max_classes.as_chunks_mut::<8>();
         for c in 0..num_classes {
             let offset = (4 + c) * num_predictions;
-            for ((best, class), &score) in max_scores
-                .iter_mut()
-                .zip(&mut max_classes)
-                .zip(&output[offset..offset + num_predictions])
+            let (blocks, rest) = output[offset..offset + num_predictions].as_chunks::<8>();
+            for ((block, bests), classes) in blocks
+                .iter()
+                .zip(score_blocks.iter_mut())
+                .zip(class_blocks.iter_mut())
+            {
+                if f32x8::new(*block).simd_gt(conf_v).any() {
+                    for k in 0..8 {
+                        if block[k] > bests[k] {
+                            bests[k] = block[k];
+                            classes[k] = c;
+                        }
+                    }
+                }
+            }
+            for ((best, class), &score) in
+                score_rest.iter_mut().zip(class_rest.iter_mut()).zip(rest)
             {
                 if score > *best {
                     *best = score;
@@ -847,37 +830,47 @@ fn apply_mask_proto(
     };
     let (x0, x1) = window(x_start, box_w, sx, nw);
     let (y0, y1) = window(y_start, box_h, sy, nh);
-    let (ww, wh) = (x1 - x0, y1 - y0);
-    let (up, window): (_, Vec<f32>);
-    let content: &[f32] = if f > 1 {
-        // That window of the prototypes upsampled by `f`, from the same coefficients as the
-        // whole grid.
-        let fw = f as f64;
-        let crop = [
-            (left + x0) as f64 / fw,
-            (top + y0) as f64 / fw,
-            ww as f64 / fw,
-            wh as f64 / fw,
-        ];
-        up = bilinear(logits, (mw, mh), (ww, wh), crop)?;
-        bytemuck::cast_slice(up.buffer())
+    let (up, mut window);
+    let (content, src_dim, ox, oy): (&[f32], (usize, usize), f64, f64) = if f == 1
+        && (left == 0 || x0 > 0)
+        && (left + nw == mw || x1 < nw)
+        && (top == 0 || y0 > 0)
+        && (top + nh == mh || y1 < nh)
+    {
+        // Resize straight from `logits` when the sampled window cannot clamp against a cropped
+        // letterbox border.
+        (logits, (mw, mh), left as f64, top as f64)
     } else {
-        window = (top + y0..top + y1)
-            .flat_map(|y| {
-                logits[y * mw + left + x0..y * mw + left + x1]
-                    .iter()
-                    .copied()
-            })
-            .collect();
-        &window
+        let (ww, wh) = (x1 - x0, y1 - y0);
+        let slice = if f > 1 {
+            // That window of the prototypes upsampled by `f`, from the same coefficients as the
+            // whole grid.
+            let fw = f as f64;
+            let crop = [
+                (left + x0) as f64 / fw,
+                (top + y0) as f64 / fw,
+                ww as f64 / fw,
+                wh as f64 / fw,
+            ];
+            up = bilinear(logits, (mw, mh), (ww, wh), crop)?;
+            bytemuck::cast_slice(up.buffer())
+        } else {
+            window = Vec::with_capacity(ww * wh);
+            for y in top + y0..top + y1 {
+                let row = y * mw + left;
+                window.extend_from_slice(&logits[row + x0..row + x1]);
+            }
+            &window
+        };
+        (slice, (ww, wh), -(x0 as f64), -(y0 as f64))
     };
     let crop = [
-        (x_start as f64).mul_add(sx, -(x0 as f64)),
-        (y_start as f64).mul_add(sy, -(y0 as f64)),
+        (x_start as f64).mul_add(sx, ox),
+        (y_start as f64).mul_add(sy, oy),
         box_w as f64 * sx,
         box_h as f64 * sy,
     ];
-    let out = bilinear(content, (ww, wh), (box_w, box_h), crop)?;
+    let out = bilinear(content, src_dim, (box_w, box_h), crop)?;
     put_logits(mask_out, (x_start, y_start), &out)
 }
 
@@ -1022,8 +1015,15 @@ fn postprocess_segment(
     // output0: [1, 4 + nc + nm, 8400]
     // output1: [1, nm, 160, 160] (protos)
 
-    // Derive nm from the protos tensor so non-default prototype counts work correctly.
-    let num_masks = if shape1.len() == 4 { shape1[1] } else { 32 };
+    // Derive nm from the protos tensor, or when protos are malformed from the head's feature axis,
+    // found with the same layout rule the decoder uses.
+    let num_masks = if shape1.len() == 4 {
+        shape1[1]
+    } else {
+        let (_, transposed) = parse_transposed_shape(shape0, 0, 4 + nc);
+        let axis = shape0.len().saturating_sub(if transposed { 1 } else { 2 });
+        shape0.get(axis).map_or(0, |&f| f.saturating_sub(4 + nc))
+    };
     let expected_features = 4 + nc + num_masks;
 
     let (num_preds, is_transposed) =
@@ -1054,6 +1054,16 @@ fn postprocess_segment(
         return results;
     }
 
+    // Protos: [1, nm, mh, mw]; without them only the boxes are usable.
+    if shape1.len() != 4 {
+        crate::warn!(
+            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
+            shape1.len()
+        );
+        results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
+        return results;
+    }
+
     // Each kept row's mask coefficients follow its class scores.
     let start = 4 + nc;
     let mut mask_coeffs = Array2::zeros((kept_rows.len(), num_masks));
@@ -1068,27 +1078,7 @@ fn postprocess_segment(
         bbox.assign(&ArrayView1::from(&xywh_to_xyxy(r[0], r[1], r[2], r[3])));
     }
 
-    // Protos: [1, 32, 160, 160] -> [32, 25600]
-    // Validate protos shape before indexing to prevent panic
-    if shape1.len() < 4 {
-        crate::warn!(
-            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
-            shape1.len()
-        );
-        results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
-        return results;
-    }
-    let mh = shape1[2];
-    let mw = shape1[3];
-
-    // Validate expected mask dimensions match
-    if shape1[1] != num_masks {
-        crate::warn!(
-            "Protos output has {} mask channels, expected {}. Mask quality may be affected.",
-            shape1[1],
-            num_masks
-        );
-    }
+    let (mh, mw) = (shape1[2], shape1[3]);
 
     let built = build_instance_masks(
         &mask_coeffs,
@@ -1250,25 +1240,39 @@ fn postprocess_classify(output: &[f32], mut results: Results) -> Results {
         return results;
     }
 
-    // Probs::new expects an Array1, which we can create from the slice
-    let mut probs_vec = output.to_vec();
-
     // Treat the head as already-normalized only when it actually looks like a distribution:
     // every value within `0..=1` and summing to about 1. Gating on `sum > 0.0` instead let a
     // vector of negative logits through untouched, so raw logits were stored as probabilities
     // and `top1conf` could report a negative confidence.
-    let sum: f32 = probs_vec.iter().sum();
-    let is_distribution =
-        (sum - 1.0).abs() <= 0.1 && probs_vec.iter().all(|&v| (0.0..=1.0).contains(&v));
-    if !is_distribution {
-        // Apply softmax normalization
-        let max_val = probs_vec.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = probs_vec.iter().map(|&v| (v - max_val).exp()).collect();
-        let exp_sum: f32 = exp_vals.iter().sum();
-        if exp_sum > 0.0 {
-            probs_vec = exp_vals.iter().map(|&v| v / exp_sum).collect();
-        }
+    let mut sum = 0.0f32;
+    let mut in_unit = true;
+    let mut max_val = f32::NEG_INFINITY;
+    for &v in output {
+        sum += v;
+        in_unit &= (0.0..=1.0).contains(&v);
+        max_val = max_val.max(v);
     }
+    let probs_vec = if in_unit && (sum - 1.0).abs() <= 0.1 {
+        output.to_vec()
+    } else {
+        // Apply softmax normalization in one buffer.
+        let mut probs = Vec::with_capacity(output.len());
+        let mut exp_sum = 0.0f32;
+        for &v in output {
+            let e = (v - max_val).exp();
+            exp_sum += e;
+            probs.push(e);
+        }
+        if exp_sum > 0.0 {
+            let inv = 1.0 / exp_sum;
+            for p in &mut probs {
+                *p *= inv;
+            }
+        } else {
+            probs.copy_from_slice(output);
+        }
+        probs
+    };
 
     let probs = ndarray::Array1::from_vec(probs_vec);
     results.probs = Some(Probs::new(probs));
@@ -1384,11 +1388,38 @@ fn scale_xywh(cx: f32, cy: f32, w: f32, h: f32, preprocess: &PreprocessResult) -
 // Coordinates are in the letterboxed model-input space, so we still scale/pad-correct
 // them back to original-image space. No NMS, no class-score matrix.
 
-/// Walk an end-to-end output and, for each row above the confidence threshold that
-/// passes the class filter, scale/clip its box into the returned `(n, 6)` box rows and invoke
-/// `on_kept(base, conf, cls)`. Skip NaN scores and scores at or below the threshold, stopping
-/// after `cap` kept detections.
-/// Shared by the detect, segment, pose and OBB paths.
+/// Walk an end-to-end output and invoke `on_kept(base, conf, cls)` for each row above the
+/// confidence threshold that passes the class filter, skipping NaN scores and stopping after
+/// `cap` kept detections. Shared by the detect, segment, pose and OBB end-to-end paths.
+fn for_each_end2end(
+    output: &[f32],
+    num_preds: usize,
+    feats: usize,
+    config: &InferenceConfig,
+    cap: usize,
+    mut on_kept: impl FnMut(usize, f32, usize),
+) {
+    let mut kept = 0;
+    for i in 0..num_preds {
+        if kept >= cap {
+            break;
+        }
+        let base = i * feats;
+        let conf = output[base + 4];
+        if conf.is_nan() || conf <= config.confidence_threshold {
+            continue;
+        }
+        let cls = output[base + 5] as usize;
+        if !config.keep_class(cls) {
+            continue;
+        }
+        kept += 1;
+        on_kept(base, conf, cls);
+    }
+}
+
+/// Walk an end-to-end output and, for each kept row, scale/clip its box into the returned
+/// `(n, 6)` box rows and invoke `on_kept(base)`. Shared by the detect, segment and pose paths.
 ///
 /// `normalized_to` names the inference `(height, width)` for heads whose first four columns
 /// are `[cx, cy, w, h]` normalized to the input, as RT-DETR's are; `None` reads them as the
@@ -1402,22 +1433,10 @@ fn decode_end2end(
     config: &InferenceConfig,
     cap: usize,
     normalized_to: Option<(u32, u32)>,
-    mut on_kept: impl FnMut(usize, f32, usize),
+    mut on_kept: impl FnMut(usize),
 ) -> Array2<f32> {
     let mut flat: Vec<f32> = Vec::with_capacity(cap * 6);
-    for i in 0..num_preds {
-        if flat.len() >= cap * 6 {
-            break;
-        }
-        let base = i * feats;
-        let conf = output[base + 4];
-        if conf.is_nan() || conf <= config.confidence_threshold {
-            continue;
-        }
-        let cls = output[base + 5] as usize;
-        if !config.keep_class(cls) {
-            continue;
-        }
+    for_each_end2end(output, num_preds, feats, config, cap, |base, conf, cls| {
         let corners = match normalized_to {
             Some((h, w)) => xywh_to_xyxy(
                 output[base] * w as f32,
@@ -1434,8 +1453,8 @@ fn decode_end2end(
         };
         let [x1, y1, x2, y2] = scale_and_clip_box(&corners, preprocess);
         flat.extend_from_slice(&[x1, y1, x2, y2, conf, cls as f32]);
-        on_kept(base, conf, cls);
-    }
+        on_kept(base);
+    });
     Array2::from_shape_vec((flat.len() / 6, 6), flat).expect("flat length matches (n, 6)")
 }
 
@@ -1468,7 +1487,7 @@ fn postprocess_detect_end2end(
         config,
         user_cap,
         normalized_to,
-        |_, _, _| {},
+        |_| {},
     );
     if boxes_data.nrows() > 0 {
         results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
@@ -1525,7 +1544,7 @@ fn postprocess_segment_end2end(
         config,
         user_cap,
         None,
-        |base, _, _| {
+        |base| {
             flat_input.extend_from_slice(&output0[base..base + 4]);
             let coeff_start = base + 6;
             flat_coeffs.extend_from_slice(&output0[coeff_start..coeff_start + num_masks]);
@@ -1601,7 +1620,7 @@ fn postprocess_pose_end2end(
         config,
         user_cap,
         None,
-        |base, _, _| {
+        |base| {
             push_keypoints(
                 &ArrayView1::from(&output[base + 6..]),
                 nk,
@@ -1642,16 +1661,12 @@ fn postprocess_obb_end2end(
             let user_cap = config.max_det.min(max_det);
             flat.reserve(user_cap * 7);
 
-            // The shared decoder's xyxy boxes are unused here: OBB keeps `xywhr`, so the raw
-            // row is rescaled below and the rotation angle is read from column 6.
-            decode_end2end(
+            for_each_end2end(
                 output,
                 max_det,
                 feats,
-                preprocess,
                 config,
                 user_cap,
-                None,
                 |base, conf, cls| {
                     let [cx, cy, w, h] = scale_xywh(
                         output[base],
@@ -1862,6 +1877,13 @@ fn postprocess_depth(output: &[f32], shape: &[usize], mut results: Results) -> R
     }
     let (lh, lw) = (shape[shape.len() - 2], shape[shape.len() - 1]);
     if lh == 0 || lw == 0 || oh == 0 || ow == 0 || output.len() < lh * lw {
+        return results;
+    }
+
+    if lh == oh && lw == ow {
+        let map =
+            Array2::from_shape_vec((oh, ow), output[..oh * ow].to_vec()).expect("shape matches");
+        results.depth = Some(DepthMap::new(map, (oh as u32, ow as u32)));
         return results;
     }
 
@@ -2134,8 +2156,11 @@ mod tests {
             (&[1, 8400, 84], 0, (80, 8400, true)),
             // 2D [features, preds] and its transpose.
             (&[84, 8400], 80, (80, 8400, false)),
+            (&[8400, 84], 80, (80, 8400, true)),
             (&[84, 8400], 0, (80, 8400, false)),
             (&[8400, 84], 0, (80, 8400, true)),
+            // Small transposed prediction counts (< 4) are not rejected.
+            (&[1, 2, 84], 80, (80, 2, true)),
         ];
         for (shape, expected_classes, expected) in cases {
             assert_eq!(
@@ -2208,16 +2233,18 @@ mod tests {
 
     #[test]
     fn test_best_scores_ignores_nan() {
-        // Four predictions of 10 classes (one full 8-class SIMD block plus a 2-class tail), as
-        // `[feat, pred]` and as `[pred, feat]`: a NaN score never wins, an all-NaN row is never
-        // emitted, and ties go to the lowest class.
+        // Ten predictions of 10 classes (one full 8-element SIMD block plus a 2-element tail in
+        // both layouts), as `[feat, pred]` and as `[pred, feat]`: a NaN score never wins, an
+        // all-NaN row is never emitted, and ties go to the lowest class.
         let config = InferenceConfig::default();
-        let mut scores = [[0.0_f32; 10]; 4];
+        let mut scores = [[0.0_f32; 10]; 10];
         scores[0] = [0.9, f32::NAN, 0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0];
         scores[1] = [0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, f32::NAN, f32::NAN, 0.8];
         scores[2] = [f32::NAN; 10];
         scores[3] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0];
-        let mut planar = vec![0.0; 4 * 4];
+        scores[8] = [0.0, 0.6, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, f32::NAN, 0.0];
+        scores[9] = [f32::NAN; 10];
+        let mut planar = vec![0.0; 4 * 10];
         for c in 0..10 {
             planar.extend(scores.iter().map(|s| s[c]));
         }
@@ -2226,10 +2253,10 @@ mod tests {
             .flat_map(|s| [0.0; 4].into_iter().chain(*s))
             .collect();
         for (output, transposed) in [(&planar, false), (&rows, true)] {
-            let found = best_scores(output, 10, 14, 4, transposed, &config, |r, s, c| (r, s, c));
+            let found = best_scores(output, 10, 14, 10, transposed, &config, |r, s, c| (r, s, c));
             assert_eq!(
                 found,
-                [(0, 0.9, 0), (1, 0.8, 9), (3, 0.7, 6)],
+                [(0, 0.9, 0), (1, 0.8, 9), (3, 0.7, 6), (8, 0.6, 1)],
                 "transposed: {transposed}"
             );
         }
@@ -2844,7 +2871,7 @@ mod tests {
         ];
         let pre = unit_preprocess((480, 640));
         let config = InferenceConfig::default();
-        let kept = |cap| decode_end2end(&out, 2, 6, &pre, &config, cap, None, |_, _, _| {}).nrows();
+        let kept = |cap| decode_end2end(&out, 2, 6, &pre, &config, cap, None, |_| {}).nrows();
         assert_eq!((kept(0), kept(1), kept(2)), (0, 1, 2));
     }
 
