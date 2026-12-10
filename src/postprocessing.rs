@@ -1015,8 +1015,18 @@ fn postprocess_segment(
     // output0: [1, 4 + nc + nm, 8400]
     // output1: [1, nm, 160, 160] (protos)
 
-    // Derive nm from the protos tensor so non-default prototype counts work correctly.
-    let num_masks = if shape1.len() == 4 { shape1[1] } else { 32 };
+    // Derive nm from the protos tensor, or from the head's feature dim when protos are malformed
+    // so the boxes still decode.
+    let num_masks = if shape1.len() == 4 {
+        shape1[1]
+    } else {
+        shape0
+            .iter()
+            .rev()
+            .take(2)
+            .min()
+            .map_or(0, |&f| f.saturating_sub(4 + nc))
+    };
     let expected_features = 4 + nc + num_masks;
 
     let (num_preds, is_transposed) =
@@ -1047,6 +1057,16 @@ fn postprocess_segment(
         return results;
     }
 
+    // Protos: [1, nm, mh, mw]; without them only the boxes are usable.
+    if shape1.len() != 4 {
+        crate::warn!(
+            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
+            shape1.len()
+        );
+        results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
+        return results;
+    }
+
     // Each kept row's mask coefficients follow its class scores.
     let start = 4 + nc;
     let mut mask_coeffs = Array2::zeros((kept_rows.len(), num_masks));
@@ -1061,15 +1081,6 @@ fn postprocess_segment(
         bbox.assign(&ArrayView1::from(&xywh_to_xyxy(r[0], r[1], r[2], r[3])));
     }
 
-    // Protos: [1, nm, mh, mw] -> [nm, mh*mw]
-    if shape1.len() != 4 {
-        crate::warn!(
-            "Protos output has unexpected shape (expected 4 dims, got {}). Skipping mask generation.",
-            shape1.len()
-        );
-        results.boxes = Some(Boxes::new(boxes_data, preprocess.orig_shape));
-        return results;
-    }
     let (mh, mw) = (shape1[2], shape1[3]);
 
     let built = build_instance_masks(
