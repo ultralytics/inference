@@ -366,7 +366,7 @@ pub fn annotate_image_with_options(
 /// (`(1 - alpha) * image + alpha * depth`): `1.0` is the full colorized map, lower blends.
 ///
 /// No-op when the result carries no depth map or the map's resolution disagrees with the
-/// image. Colorization (`colormap` + normalization `viz`) is delegated to
+/// image. Colorization (`colormap` + normalization `viz`) uses the same mapping as
 /// [`DepthMap::colorize`](crate::results::DepthMap::colorize).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn draw_depth_map(
@@ -385,21 +385,25 @@ fn draw_depth_map(
         return;
     }
     let alpha = alpha.clamp(0.0, 1.0);
-    // `colorize` returns row-major RGB, the same order the sample buffer walks. Blending a
-    // full frame is per-pixel independent, so it splits across cores like the colorize
-    // itself; `crate::parallel` is sequential on wasm.
-    let heat = depth.colorize(colormap, viz);
+    let inv_alpha = 1.0 - alpha;
+    let colorizer = depth.colorizer(colormap, viz);
+    let data = depth.data.as_standard_layout();
+    let src = data.as_slice().expect("standard layout is contiguous");
+    // Fuse colorization and blending into one pass over pixel chunks so no full-frame RGB buffer
+    // is allocated; `crate::parallel` is sequential on wasm.
     img.as_flat_samples_mut()
         .samples
         .par_chunks_mut(BLEND_CHUNK * 3)
         .enumerate()
         .for_each(|(c, dst)| {
-            for (k, channel) in dst.iter_mut().enumerate() {
-                let i = c * BLEND_CHUNK * 3 + k;
-                let h = heat[i / 3][i % 3];
-                *channel = f32::from(*channel)
-                    .mul_add(1.0 - alpha, f32::from(h) * alpha)
-                    .round() as u8;
+            let depth_chunk = &src[c * BLEND_CHUNK..];
+            for (px, &d) in dst.as_chunks_mut::<3>().0.iter_mut().zip(depth_chunk) {
+                let h = colorizer.map_or([0, 0, 0], |col| col.sample(d));
+                for (channel, h) in px.iter_mut().zip(h) {
+                    *channel = f32::from(*channel)
+                        .mul_add(inv_alpha, f32::from(h) * alpha)
+                        .round() as u8;
+                }
             }
         });
 }
@@ -904,6 +908,99 @@ pub fn annotate_texts(
     DynamicImage::ImageRgb8(img)
 }
 
+/// Record one mask covering `px`: keep the brightest per-channel class color and increment count.
+#[inline]
+fn mark_cover(px: &mut [u8; 4], color: Color) {
+    *px = [
+        px[0].max(color.0),
+        px[1].max(color.1),
+        px[2].max(color.2),
+        px[3].saturating_add(1),
+    ];
+}
+
+/// Rasterize input-size `mask_data` into `cover` (`height * width`) by cropping the letterbox
+/// content and scaling bilinearly in f32 like PyTorch `interpolate` (which can spill past the
+/// box). Crop geometry and bilinear taps are computed once across all `count` detections.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn cover_scaled_masks(
+    cover: &mut [[u8; 4]],
+    mask_data: ndarray::ArrayView3<'_, f32>,
+    cls: ndarray::ArrayView1<'_, f32>,
+    colors: &[Color],
+    count: usize,
+    (width, height): (u32, u32),
+) {
+    let (_, mh, mw) = mask_data.dim();
+    let w = width as usize;
+    let [left, top, nw, nh] = crate::postprocessing::content_crop(mh, mw, height, width);
+    let taps = |n: usize, out: u32| -> Vec<(usize, usize, f32)> {
+        let scale = n as f32 / out as f32;
+        (0..out)
+            .map(|i| {
+                let src = scale.mul_add(i as f32 + 0.5, -0.5).max(0.0);
+                let i0 = (src as usize).min(n - 1);
+                (i0, (i0 + 1).min(n - 1), (src - i0 as f32).clamp(0.0, 1.0))
+            })
+            .collect()
+    };
+    let (xs, ys) = (taps(nw, width), taps(nh, height));
+    // Taps only grow, so the pixels sampling `lo..=hi` are one run.
+    let run = |taps: &[(usize, usize, f32)], lo: usize, hi: usize| {
+        let a = taps.iter().position(|t| t.1 >= lo).unwrap_or(taps.len());
+        let b = taps.iter().rposition(|t| t.0 <= hi).map_or(0, |b| b + 1);
+        a..b.max(a)
+    };
+
+    for i in 0..count {
+        let color = Color::for_class(colors, cls[i] as usize);
+        let content = mask_data
+            .index_axis(ndarray::Axis(0), i)
+            .slice_move(ndarray::s![top..top + nh, left..left + nw]);
+        let mut bounds: Option<[usize; 4]> = None;
+        for (y, row) in content.rows().into_iter().enumerate() {
+            let s = row.to_slice().expect("standard layout row is contiguous");
+            if let Some(lo) = s.iter().position(|&v| v > 0.0) {
+                let hi = s[lo..]
+                    .iter()
+                    .rposition(|&v| v > 0.0)
+                    .map_or(lo, |r| lo + r);
+                bounds = Some(bounds.map_or([y, y, lo, hi], |[y0, _, x0, x1]| {
+                    [y0, y, x0.min(lo), x1.max(hi)]
+                }));
+            }
+        }
+        let Some([y_lo, y_hi, x_lo, x_hi]) = bounds else {
+            continue;
+        };
+        let (xr, yr) = (run(&xs, x_lo, x_hi), run(&ys, y_lo, y_hi));
+        for y in yr {
+            let (y0, y1, ly) = ys[y];
+            let inv_ly = 1.0 - ly;
+            let r0 = content
+                .row(y0)
+                .to_slice()
+                .expect("standard layout row is contiguous");
+            let r1 = content
+                .row(y1)
+                .to_slice()
+                .expect("standard layout row is contiguous");
+            let dst = &mut cover[y * w + xr.start..y * w + xr.end];
+            for (px, &(x0, x1, lx)) in dst.iter_mut().zip(&xs[xr.clone()]) {
+                let v0 = lx.mul_add(r0[x1], (1.0 - lx) * r0[x0]);
+                let v1 = lx.mul_add(r1[x1], (1.0 - lx) * r1[x0]);
+                if ly.mul_add(v1, inv_ly * v0) > 0.5 {
+                    mark_cover(px, color);
+                }
+            }
+        }
+    }
+}
+
 /// Blend the instance masks over `img` like the Ultralytics annotator: every mask covering a
 /// pixel halves it, then half the brightest of their class colors is added per channel, in `f32`
 /// steps like `PyTorch`.
@@ -917,49 +1014,50 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     let (Some(boxes), Some(masks)) = (result.boxes.as_ref(), result.masks.as_ref()) else {
         return;
     };
-    let count = boxes.len().min(masks.data.dim().0);
-    if count == 0 {
+    let (n_masks, mh, mw) = masks.data.dim();
+    let count = boxes.len().min(n_masks);
+    let (width, height) = img.dimensions();
+    if count == 0 || width == 0 || height == 0 || mh == 0 || mw == 0 {
         return;
     }
-    let (width, height) = img.dimensions();
     let (xyxy, cls) = (boxes.xyxy(), boxes.cls());
     let w = width as usize;
+    let mask_data = masks.data.as_standard_layout();
 
     // Per pixel, the brightest class color of the masks covering it and how many cover it.
     let mut cover = vec![[0u8; 4]; w * height as usize];
-    for i in 0..count {
-        let color = Color::for_class(&result.colors, cls[i] as usize);
-
-        // Original-size masks only fill their box; input-size ones are scaled to the image
-        // first like the Ultralytics annotator, which can spill past the box.
-        let plane = masks.data.index_axis(ndarray::Axis(0), i);
-        let scaled;
-        let (region, [x, y]) = if plane.dim() == (height as usize, w) {
-            let side = |v: f32, n: u32| v.max(0.0).min(n as f32).ceil() as usize;
+    if (mh, mw) == (height as usize, w) {
+        // Original-size masks only fill their box.
+        let side = |v: f32, n: u32| v.max(0.0).min(n as f32).ceil() as usize;
+        for i in 0..count {
+            let color = Color::for_class(&result.colors, cls[i] as usize);
+            let plane = mask_data.index_axis(ndarray::Axis(0), i);
             let (x1, y1) = (side(xyxy[[i, 0]], width), side(xyxy[[i, 1]], height));
             let (x2, y2) = (side(xyxy[[i, 2]], width), side(xyxy[[i, 3]], height));
-            (
-                plane.slice_move(ndarray::s![y1..y2.max(y1), x1..x2.max(x1)]),
-                [x1, y1],
-            )
-        } else {
-            scaled = crate::postprocessing::scale_mask(&plane, (height, width));
-            (scaled.0.view(), scaled.1)
-        };
-
-        for (dy, hits) in region.outer_iter().enumerate() {
-            let start = (y + dy) * w + x;
-            for (m, px) in hits.iter().zip(&mut cover[start..start + hits.len()]) {
-                if *m > 0.5 {
-                    *px = [
-                        px[0].max(color.0),
-                        px[1].max(color.1),
-                        px[2].max(color.2),
-                        px[3].saturating_add(1),
-                    ];
+            for (dy, hits) in plane
+                .slice(ndarray::s![y1..y2.max(y1), x1..x2.max(x1)])
+                .rows()
+                .into_iter()
+                .enumerate()
+            {
+                let hits = hits.to_slice().expect("standard layout row is contiguous");
+                let start = (y1 + dy) * w + x1;
+                for (&m, px) in hits.iter().zip(&mut cover[start..start + hits.len()]) {
+                    if m > 0.5 {
+                        mark_cover(px, color);
+                    }
                 }
             }
         }
+    } else {
+        cover_scaled_masks(
+            &mut cover,
+            mask_data.view(),
+            cls,
+            &result.colors,
+            count,
+            (width, height),
+        );
     }
 
     // Rows are independent, so blend them across cores; `crate::parallel` is sequential on wasm.

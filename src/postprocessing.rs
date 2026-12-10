@@ -725,63 +725,6 @@ pub(crate) fn content_crop(uh: usize, uw: usize, oh: u32, ow: u32) -> [usize; 4]
     [offset(uw, nw), offset(uh, nh), nw, nh]
 }
 
-/// Binary `mask` at the model input size scaled to the `oh×ow` image like Ultralytics
-/// `scale_masks`, as its annotator draws it: the letterbox content resized bilinearly and kept
-/// above 0.5. Source positions and weights are computed in f32 like PyTorch `interpolate`, which
-/// puts some edges of a binary mask a hair above 0.5 where exact math would tie.
-///
-/// Only the image pixels sampling a set mask pixel are returned, with their top-left `[x, y]`.
-#[cfg(feature = "annotate")]
-#[must_use]
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
-pub(crate) fn scale_mask(
-    mask: &ArrayView2<f32>,
-    (oh, ow): (u32, u32),
-) -> (Array2<f32>, [usize; 2]) {
-    let (uh, uw) = mask.dim();
-    let [left, top, nw, nh] = content_crop(uh, uw, oh, ow);
-    let content = mask.slice(s![top..top + nh, left..left + nw]);
-    let taps = |n: usize, out: u32| -> Vec<(usize, usize, f32)> {
-        let scale = n as f32 / out as f32;
-        (0..out)
-            .map(|i| {
-                let src = scale.mul_add(i as f32 + 0.5, -0.5).max(0.0);
-                let i0 = (src as usize).min(n - 1);
-                (i0, (i0 + 1).min(n - 1), (src - i0 as f32).clamp(0.0, 1.0))
-            })
-            .collect()
-    };
-    let (xs, ys) = (taps(nw, ow), taps(nh, oh));
-    let set = content
-        .indexed_iter()
-        .filter(|&(_, &v)| v > 0.0)
-        .map(|(i, _)| i);
-    let Some([y_lo, y_hi, x_lo, x_hi]) = set.fold(None, |b: Option<[usize; 4]>, (y, x)| {
-        Some(b.map_or([y, y, x, x], |[a, b, c, d]| {
-            [a.min(y), b.max(y), c.min(x), d.max(x)]
-        }))
-    }) else {
-        return (Array2::zeros((0, 0)), [0, 0]);
-    };
-    // Taps only grow, so the pixels sampling `lo..=hi` are one run.
-    let run = |taps: &[(usize, usize, f32)], lo: usize, hi: usize| {
-        let a = taps.iter().position(|t| t.1 >= lo).unwrap_or(taps.len());
-        let b = taps.iter().rposition(|t| t.0 <= hi).map_or(0, |b| b + 1);
-        a..b.max(a)
-    };
-    let (xr, yr) = (run(&xs, x_lo, x_hi), run(&ys, y_lo, y_hi));
-    let out = Array2::from_shape_fn((yr.len(), xr.len()), |(y, x)| {
-        let ((y0, y1, ly), (x0, x1, lx)) = (ys[yr.start + y], xs[xr.start + x]);
-        let row = |r| lx.mul_add(content[[r, x1]], (1.0 - lx) * content[[r, x0]]);
-        f32::from(u8::from(ly.mul_add(row(y1), (1.0 - ly) * row(y0)) > 0.5))
-    });
-    (out, [xr.start, yr.start])
-}
-
 /// The pixels `[first, last]` of a box side `a..b` kept like Ultralytics `crop_mask`, which
 /// keeps `a <= x < b`, on a grid of `n`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
