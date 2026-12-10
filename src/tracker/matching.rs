@@ -5,6 +5,7 @@
 use ndarray::Array2;
 
 use super::Track;
+use crate::utils::{calculate_iou, calculate_probiou};
 
 /// `f(track, detection)` for every pair of arena indices.
 pub(super) fn matrix(
@@ -17,7 +18,20 @@ pub(super) fn matrix(
 
 /// `1 - IoU` between the tracks and detections at arena indices, `iou_distance` in Ultralytics.
 pub(super) fn iou_distance(all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
-    matrix(tracks, dets, |t, d| f64::from(1.0 - all[t].iou(&all[d])))
+    // Each box once, not once per pair.
+    let boxes = |idx: &[usize]| -> Vec<_> {
+        idx.iter()
+            .map(|&i| (all[i].xywha(), all[i].xyxy()))
+            .collect()
+    };
+    let (t, d) = (boxes(tracks), boxes(dets));
+    Array2::from_shape_fn((t.len(), d.len()), |(i, j)| {
+        let iou = match (t[i].0, d[j].0) {
+            (Some(a), Some(b)) => calculate_probiou(&a, &b),
+            _ => calculate_iou(&t[i].1, &d[j].1),
+        };
+        f64::from(1.0 - iou)
+    })
 }
 
 /// `1 - IoU * score` from the `IoU` cost when `fuse_score`, so confident detections match first.
@@ -148,77 +162,75 @@ fn lapjv(n: usize, cost: impl Fn(usize, usize) -> f64) -> (Vec<usize>, Vec<usize
         free.truncate(kept);
     }
     // Augment along shortest paths (Dijkstra) from each row still free.
-    if !free.is_empty() {
-        let (mut pred, mut cols, mut d) = (vec![0; n], vec![0; n], vec![0.0; n]);
-        for &start in &free {
-            for j in 0..n {
-                cols[j] = j;
-                d[j] = cost(start, j) - v[j];
+    let (mut pred, mut cols, mut d) = (vec![0; n], vec![0; n], vec![0.0; n]);
+    for &start in &free {
+        for j in 0..n {
+            cols[j] = j;
+            d[j] = cost(start, j) - v[j];
+        }
+        pred.fill(start);
+        let (mut lo, mut hi, mut ready) = (0, 0, 0);
+        let mut end = None;
+        while end.is_none() {
+            if lo == hi {
+                // Columns at the minimum distance go next.
+                ready = lo;
+                hi = lo + 1;
+                let mut mind = d[cols[lo]];
+                for k in lo + 1..n {
+                    let j = cols[k];
+                    if d[j] <= mind {
+                        if d[j] < mind {
+                            (hi, mind) = (lo, d[j]);
+                        }
+                        (cols[k], cols[hi]) = (cols[hi], j);
+                        hi += 1;
+                    }
+                }
+                end = cols[lo..hi].iter().rev().find(|&&j| y[j] < 0).copied();
             }
-            pred.fill(start);
-            let (mut lo, mut hi, mut ready) = (0, 0, 0);
-            let mut end = None;
-            while end.is_none() {
-                if lo == hi {
-                    // Columns at the minimum distance go next.
-                    ready = lo;
-                    hi = lo + 1;
-                    let mut mind = d[cols[lo]];
-                    for k in lo + 1..n {
+            if end.is_none() {
+                // Relax the remaining columns through the next scanned one.
+                let (mut l, mut h) = (lo, hi);
+                'scan: while l != h {
+                    let j = cols[l];
+                    l += 1;
+                    let (i, mind) = (y[j] as usize, d[j]);
+                    let shift = cost(i, j) - v[j] - mind;
+                    for k in h..n {
                         let j = cols[k];
-                        if d[j] <= mind {
-                            if d[j] < mind {
-                                (hi, mind) = (lo, d[j]);
+                        let reduced = cost(i, j) - v[j] - shift;
+                        if reduced < d[j] {
+                            (d[j], pred[j]) = (reduced, i);
+                            if reduced == mind {
+                                if y[j] < 0 {
+                                    end = Some(j);
+                                    break 'scan;
+                                }
+                                (cols[k], cols[h]) = (cols[h], j);
+                                h += 1;
                             }
-                            (cols[k], cols[hi]) = (cols[hi], j);
-                            hi += 1;
                         }
                     }
-                    end = cols[lo..hi].iter().rev().find(|&&j| y[j] < 0).copied();
                 }
                 if end.is_none() {
-                    // Relax the remaining columns through the next scanned one.
-                    let (mut l, mut h) = (lo, hi);
-                    'scan: while l != h {
-                        let j = cols[l];
-                        l += 1;
-                        let (i, mind) = (y[j] as usize, d[j]);
-                        let shift = cost(i, j) - v[j] - mind;
-                        for k in h..n {
-                            let j = cols[k];
-                            let reduced = cost(i, j) - v[j] - shift;
-                            if reduced < d[j] {
-                                (d[j], pred[j]) = (reduced, i);
-                                if reduced == mind {
-                                    if y[j] < 0 {
-                                        end = Some(j);
-                                        break 'scan;
-                                    }
-                                    (cols[k], cols[h]) = (cols[h], j);
-                                    h += 1;
-                                }
-                            }
-                        }
-                    }
-                    if end.is_none() {
-                        (lo, hi) = (l, h);
-                    }
+                    (lo, hi) = (l, h);
                 }
             }
-            let mind = d[cols[lo]];
-            for &j in &cols[..ready] {
-                v[j] += d[j] - mind;
-            }
-            let mut j = end.unwrap_or_default();
-            loop {
-                let i = pred[j];
-                y[j] = i as isize;
-                let next = x[i] as usize;
-                x[i] = j as isize;
-                j = next;
-                if i == start {
-                    break;
-                }
+        }
+        let mind = d[cols[lo]];
+        for &j in &cols[..ready] {
+            v[j] += d[j] - mind;
+        }
+        let mut j = end.unwrap_or_default();
+        loop {
+            let i = pred[j];
+            y[j] = i as isize;
+            let next = x[i] as usize;
+            x[i] = j as isize;
+            j = next;
+            if i == start {
+                break;
             }
         }
     }

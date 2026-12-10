@@ -146,9 +146,6 @@ fn iterative_assign(
 impl Tracker {
     /// `TrackTrack` cost between arena indices.
     fn tt_cost(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
-        if tracks.is_empty() || dets.is_empty() {
-            return Array2::zeros((tracks.len(), dets.len()));
-        }
         let c = &self.config;
         let has_reid = self.reid.is_some();
         let t_boxes: Vec<([f32; 4], [f32; 4])> = tracks
@@ -201,9 +198,6 @@ impl Tracker {
             .iter()
             .map(|&d| all[d].score > c.new_track_thresh)
             .collect();
-        if !allow.iter().any(|&ok| ok) {
-            return allow;
-        }
         let active_boxes: Vec<[f32; 4]> = active.iter().map(|&t| all[t].xyxy()).collect();
         let det_boxes: Vec<[f32; 4]> = dets.iter().map(|&d| all[d].xyxy()).collect();
         for (ok, b) in allow.iter_mut().zip(&det_boxes) {

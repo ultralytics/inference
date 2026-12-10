@@ -72,9 +72,6 @@ impl Tracker {
         tracks: &[usize],
         dets: &[usize],
     ) {
-        if cost.is_empty() {
-            return;
-        }
         let delta_t = self.config.delta_t;
         let inertia = f64::from(self.config.inertia);
         let det_centers: Vec<[f32; 2]> = dets.iter().map(|&d| center(&all[d].xyxy())).collect();

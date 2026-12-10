@@ -7,7 +7,7 @@ use ndarray::Array2;
 
 use super::matching::{assign, fuse, iou_distance};
 use super::{State, Track, Tracker, TrackerConfig, TrackerType, Warp, deep_oc_sort, pair};
-use crate::utils::{calculate_iou, calculate_probiou};
+use crate::utils::calculate_iou;
 
 impl Track {
     /// Start a track with a new id.
@@ -210,27 +210,14 @@ impl Tracker {
             .filter(|&i| all[i].state != State::Removed)
             .collect();
         let (mut keep_t, mut keep_l) = (vec![true; tracked.len()], vec![true; lost.len()]);
-        if !tracked.is_empty() && !lost.is_empty() {
-            let geom = |i: usize| {
-                let t = &all[i];
-                (t.xywha(), t.xyxy())
-            };
-            let t_geom: Vec<_> = tracked.iter().map(|&i| geom(i)).collect();
-            let l_geom: Vec<_> = lost.iter().map(|&i| geom(i)).collect();
-            for (p, (&a, (ao, ab))) in tracked.iter().zip(&t_geom).enumerate() {
-                let age_a = all[a].frame_id - all[a].start_frame;
-                for (q, (&b, (bo, bb))) in lost.iter().zip(&l_geom).enumerate() {
-                    let iou = match (ao, bo) {
-                        (Some(a), Some(b)) => calculate_probiou(a, b),
-                        _ => calculate_iou(ab, bb),
-                    };
-                    if 1.0 - iou < 0.15 {
-                        if age_a > all[b].frame_id - all[b].start_frame {
-                            keep_l[q] = false;
-                        } else {
-                            keep_t[p] = false;
-                        }
-                    }
+        let dist = iou_distance(&all, &tracked, &lost);
+        for ((p, q), &d) in dist.indexed_iter() {
+            if d < 0.15 {
+                let age = |t: &Track| t.frame_id - t.start_frame;
+                if age(&all[tracked[p]]) > age(&all[lost[q]]) {
+                    keep_l[q] = false;
+                } else {
+                    keep_t[p] = false;
                 }
             }
         }

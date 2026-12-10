@@ -61,7 +61,7 @@ use crate::metadata::ModelMetadata;
 use crate::model::YOLOModel;
 use crate::results::{Boxes, Keypoints, Masks, Obb, Results};
 use crate::task::Task;
-use crate::utils::{calculate_iou, calculate_probiou};
+use crate::utils::calculate_iou;
 pub use config::{GmcMethod, TrackerConfig, TrackerType};
 
 type Mat8 = [[f64; 8]; 8];
@@ -208,14 +208,6 @@ impl Track {
         let [x, y, w, h] = self.xywh().map(|v| v as f32);
         Some([x, y, w, h, a])
     }
-
-    /// `IoU` with another track, the probabilistic `IoU` for oriented boxes.
-    fn iou(&self, other: &Self) -> f32 {
-        match (self.xywha(), other.xywha()) {
-            (Some(a), Some(b)) => calculate_probiou(&a, &b),
-            _ => calculate_iou(&self.xyxy(), &other.xyxy()),
-        }
-    }
 }
 
 fn center(b: &[f32; 4]) -> [f32; 2] {
@@ -265,16 +257,14 @@ fn recovered(result: &Results, loose: &Results, thresh: f32) -> Vec<Row> {
         .collect()
 }
 
-/// Keep rows `idx` of `masks` and `keypoints` (and `boxes`/`obb` when `boxes` is true).
-fn keep_rows(result: &mut Results, idx: &[usize], boxes: bool) {
-    if boxes {
-        let rows = |a: &Array2<f32>| a.select(Axis(0), idx);
-        if let Some(b) = &mut result.boxes {
-            *b = Boxes::new(rows(&b.data), b.orig_shape);
-        }
-        if let Some(o) = &mut result.obb {
-            *o = Obb::new(rows(&o.data), o.orig_shape);
-        }
+/// Keep rows `idx` of every per-detection field of `result`.
+fn keep_rows(result: &mut Results, idx: &[usize]) {
+    let rows = |a: &Array2<f32>| a.select(Axis(0), idx);
+    if let Some(b) = &mut result.boxes {
+        *b = Boxes::new(rows(&b.data), b.orig_shape);
+    }
+    if let Some(o) = &mut result.obb {
+        *o = Obb::new(rows(&o.data), o.orig_shape);
     }
     if let Some(m) = &mut result.masks {
         *m = Masks::new(m.data.select(Axis(0), idx), m.orig_shape);
@@ -338,13 +328,8 @@ impl Tracker {
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
-        self.tracked.clear();
-        self.lost.clear();
-        self.frame_id = 0;
-        self.last_id = 0;
-        if let Some(g) = &mut self.gmc {
-            *g = gmc::Gmc::default();
-        }
+        let reid = self.reid.take();
+        *self = Self::with_reid(self.config.clone(), reid);
     }
 
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
@@ -464,11 +449,11 @@ impl Tracker {
             if self.tracked.iter().all(|t| t.activated) {
                 return None;
             }
-            keep_rows(result, &[], true);
+            keep_rows(result, &[]);
             return Some(Vec::new());
         }
         let idx: Vec<usize> = shown.iter().map(|t| t.idx).collect();
-        keep_rows(result, &idx, false);
+        keep_rows(result, &idx);
         let (h, w) = (result.orig_shape.0 as f32, result.orig_shape.1 as f32);
         if let Some(b) = &mut result.boxes {
             let mut rows = Vec::with_capacity(shown.len() * 7);
