@@ -920,7 +920,7 @@ fn mark_cover(px: &mut [u8; 4], color: Color) {
 }
 
 /// Rasterize input-size `mask_data` into `cover` (`height * width`) by cropping the letterbox
-/// content and scaling bilinearly in f32 like PyTorch `interpolate` (which can spill past the
+/// content and scaling bilinearly in f32 like `PyTorch` `interpolate` (which can spill past the
 /// box). Crop geometry and bilinear taps are computed once across all `count` detections.
 #[allow(
     clippy::cast_possible_truncation,
@@ -929,8 +929,8 @@ fn mark_cover(px: &mut [u8; 4], color: Color) {
 )]
 fn cover_scaled_masks(
     cover: &mut [[u8; 4]],
-    mask_data: ndarray::ArrayView3<'_, f32>,
-    cls: ndarray::ArrayView1<'_, f32>,
+    mask_data: &ndarray::ArrayView3<'_, f32>,
+    cls: &ndarray::ArrayView1<'_, f32>,
     colors: &[Color],
     count: usize,
     (width, height): (u32, u32),
@@ -1052,8 +1052,8 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     } else {
         cover_scaled_masks(
             &mut cover,
-            mask_data.view(),
-            cls,
+            &mask_data.view(),
+            &cls,
             &result.colors,
             count,
             (width, height),
