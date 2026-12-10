@@ -216,6 +216,20 @@ pub(crate) fn part_path(dest: &Path) -> PathBuf {
     ))
 }
 
+/// Build an HTTP agent using the system TLS stack with download timeouts.
+pub(crate) fn http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT)))
+        .timeout_recv_body(Some(Duration::from_secs(READ_TIMEOUT)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
 /// Download a file from URL to the specified path with progress bar and retry.
 ///
 /// Retries up to `MAX_RETRIES` times on transient failures with exponential backoff.
@@ -228,21 +242,12 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
 
+    let agent = http_agent();
+
     for attempt in 1..=MAX_RETRIES {
         // An error paired with whether retrying the download could help.
         let fail = |msg: String, transient: bool| (InferenceError::ModelLoadError(msg), transient);
         let attempt_result: std::result::Result<(), (InferenceError, bool)> = (|| {
-            let config = ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT)))
-                .timeout_recv_body(Some(Duration::from_secs(READ_TIMEOUT)))
-                .tls_config(
-                    ureq::tls::TlsConfig::builder()
-                        .provider(ureq::tls::TlsProvider::NativeTls)
-                        .build(),
-                )
-                .build();
-            let agent = ureq::Agent::new_with_config(config);
-
             let response = agent.get(url).call().map_err(|e| {
                 let msg = match &e {
                     ureq::Error::Timeout(_) => {

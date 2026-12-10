@@ -30,7 +30,7 @@ use crate::inference::{InferenceConfig, Quantization};
 use crate::metadata::ModelMetadata;
 use crate::postprocessing::postprocess_with_head;
 use crate::preprocessing::{
-    calculate_rect_size, image_to_array, preprocess_for_task, stride_imgsz,
+    calculate_rect_size, image_to_array, preprocess_for_task, rgb_to_array, stride_imgsz,
 };
 use crate::results::{Results, Speed};
 use crate::task::Task;
@@ -2128,10 +2128,7 @@ impl YOLOModel {
                 padding: (geom.pad_top as f32, geom.pad_left as f32),
                 stretched: self.metadata.scale_fill(),
             });
-            image_arrays.push(
-                Array3::from_shape_vec((h as usize, w as usize, 3), rgb.into_raw())
-                    .map_err(|e| InferenceError::InferenceError(format!("Array3 from rgb: {e}")))?,
-            );
+            image_arrays.push(rgb_to_array(rgb));
         }
 
         let speed = Speed::new(preprocess_time, inference_time, 0.0);
@@ -2313,14 +2310,7 @@ impl YOLOModel {
             start_preprocess.elapsed().as_secs_f64() * 1000.0 / images.len() as f64;
 
         let to_array = |(image, rgb): (&&DynamicImage, Option<image::RgbImage>)| {
-            rgb.map_or_else(
-                || image_to_array(image),
-                |rgb| {
-                    let (w, h) = rgb.dimensions();
-                    Array3::from_shape_vec((h as usize, w as usize, 3), rgb.into_raw())
-                        .expect("rgb buffer matches dimensions")
-                },
-            )
+            rgb.map_or_else(|| image_to_array(image), rgb_to_array)
         };
         let image_arrays: Vec<Array3<u8>> = if images.len() == 1 {
             vec![to_array((

@@ -234,6 +234,7 @@ pub enum Colormap {
 
 impl Colormap {
     /// Sample this colormap at normalized position `t` (clamped to `[0, 1]`), returning RGB.
+    #[inline]
     #[must_use]
     pub fn sample(self, t: f32) -> [u8; 3] {
         match self {
@@ -249,14 +250,21 @@ impl std::str::FromStr for Colormap {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "inferno" => Ok(Self::Inferno),
-            "jet" => Ok(Self::Jet),
-            "spectral" | "spectral_r" => Ok(Self::Spectral),
-            "gray" | "grey" | "grayscale" => Ok(Self::Gray),
-            _ => Err(format!(
+        if s.eq_ignore_ascii_case("inferno") {
+            Ok(Self::Inferno)
+        } else if s.eq_ignore_ascii_case("jet") {
+            Ok(Self::Jet)
+        } else if s.eq_ignore_ascii_case("spectral") || s.eq_ignore_ascii_case("spectral_r") {
+            Ok(Self::Spectral)
+        } else if s.eq_ignore_ascii_case("gray")
+            || s.eq_ignore_ascii_case("grey")
+            || s.eq_ignore_ascii_case("grayscale")
+        {
+            Ok(Self::Gray)
+        } else {
+            Err(format!(
                 "invalid colormap '{s}', expected one of: inferno, jet, spectral, gray"
-            )),
+            ))
         }
     }
 }
@@ -287,12 +295,14 @@ impl std::str::FromStr for DepthViz {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "metric" => Ok(Self::Metric),
-            "disparity" | "depthanything" => Ok(Self::Disparity),
-            _ => Err(format!(
+        if s.eq_ignore_ascii_case("metric") {
+            Ok(Self::Metric)
+        } else if s.eq_ignore_ascii_case("disparity") || s.eq_ignore_ascii_case("depthanything") {
+            Ok(Self::Disparity)
+        } else {
+            Err(format!(
                 "invalid depth-viz '{s}', expected one of: metric, disparity"
-            )),
+            ))
         }
     }
 }
