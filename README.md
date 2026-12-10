@@ -310,7 +310,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 `model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
 
 `ultralytics-tracker` matches by motion alone, and also by detector appearance when the ONNX model has a `features` output,
-which Ultralytics exports with `model.model.features = True` before `model.export(format="onnx")`.
+which Ultralytics exports with `model.export(format="onnx", embed=1)`.
 
 `--help` and `--version` are also supported as standard flag aliases.
 
