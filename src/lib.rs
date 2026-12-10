@@ -375,7 +375,7 @@
 //! | `track` | Object tracking: the `track` command and `Tracker` |
 //! | `cuda` | NVIDIA CUDA acceleration |
 //! | `tensorrt` | NVIDIA `TensorRT` optimization (includes `cuda`) |
-//! | `cuda-preprocess` | GPU preprocessing with zero-copy `TensorRT` input |
+//! | `cuda-preprocess` | GPU preprocessing with zero-copy CUDA/`TensorRT` input (includes `cuda` + `tensorrt`) |
 //! | `coreml` | Apple `CoreML` (macOS/iOS) |
 //! | `openvino` | Intel `OpenVINO` (Linux and Windows x64) |
 //! | `openvino-native` | Loads native `OpenVINO` IR (`.xml`) models, see [`openvino_guide`] |

@@ -2,11 +2,11 @@
 
 `ultralytics-inference` supports NVIDIA GPUs through three opt-in cargo features.
 
-| Feature           | Path                                                | When to use                                                                                      |
-| ----------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `cuda`            | ORT CUDA EP                                         | NVIDIA GPU, fast to set up, CUDA-only deps                                                       |
-| `tensorrt`        | ORT TensorRT EP (FP16, engine cache, opt-level 5)   | NVIDIA GPU with TensorRT installed; 2–3× faster than `cuda`                                      |
-| `cuda-preprocess` | GPU-side preprocess + zero-copy device input to TRT | maximum throughput; `YOLOModel::predict_image` transparently uses a fused CUDA preprocess kernel |
+| Feature           | Path                                                     | When to use                                                                                      |
+| ----------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `cuda`            | ORT CUDA EP                                              | NVIDIA GPU, fast to set up, CUDA-only deps                                                       |
+| `tensorrt`        | ORT TensorRT EP (FP16, engine cache, opt-level 5)        | NVIDIA GPU with TensorRT installed; 2–3× faster than `cuda`                                      |
+| `cuda-preprocess` | GPU-side preprocess + zero-copy device input to CUDA/TRT | maximum throughput; `YOLOModel::predict_image` transparently uses a fused CUDA preprocess kernel |
 
 `tensorrt` implies `cuda`, and `cuda-preprocess` implies `cuda` + `tensorrt`. When it's compiled in, no API change is required: `YOLOModel::predict_image` automatically routes through the GPU preprocess path on CUDA/TensorRT devices. Opt out per-model with [`InferenceConfig::with_cuda_preprocess(false)`](https://docs.rs/ultralytics-inference/latest/ultralytics_inference/inference/struct.InferenceConfig.html#method.with_cuda_preprocess).
 
@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_quantize(Quantization::Fp16);
     let mut model = YOLOModel::load_with_config("yolo26n.onnx", cfg)?;
     let results = model.predict("image.jpg")?;
-    println!("{} detections", results.len());
+    println!("{} detections", results[0].len());
     Ok(())
 }
 ```
@@ -122,9 +122,10 @@ What to expect and how to avoid surprises:
   inference (`rect`, on by default) letterboxes each image to its own aspect ratio, so a
   source with mixed aspect ratios produces one engine build per distinct shape; pass
   `--rect false` to pin every input to the square model size.
-- **Warm up before timing.** The first `predict*` call also triggers an
-  inference-time warm-up. Always discard the first few iterations when
-  benchmarking (the examples do this).
+- **Warm up before timing.** `YOLOModel::load*` already runs a warm-up pass
+  (and captures the CUDA graph when enabled), so the first `predict*` call does
+  not pay for model initialization. When benchmarking, still discard a few
+  initial iterations so GPU clocks and caches settle.
 - **Pre-build in deployment.** Run one inference at startup (or ship a populated
   `.trt_cache/`) so the first user request isn't stuck behind a multi-minute
   build.
@@ -164,7 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // predict() decodes the frame and calls predict_image(), which
     // transparently uses the GPU preprocess fast path:
     let results = model.predict("image.jpg")?;
-    println!("{} detections", results.len());
+    println!("{} detections", results[0].len());
     Ok(())
 }
 ```
@@ -199,15 +200,19 @@ into its own slot of one `[N, 3, H, W]` device buffer, so a batch is uploaded
 without a host-side concatenation. A batch of more than one image keeps the CPU path
 for `Semantic` models.
 
-The source frame goes to the GPU as 8-bit RGB, a third of the bytes of the f32 tensor. On a
-discrete GPU it is first copied into a reused pinned host buffer, so the upload runs as an async
-DMA while the copy of the image that `Results` keeps is made on the CPU. On an RTX 4000 Ada that
-saved about 0.9 ms per 4K frame. An integrated GPU (DGX Spark, Jetson) keeps the plain copy,
-which is already cheaper there because the GPU shares memory with the CPU.
+The preprocess kernel reads 8-bit RGB and RGBA frames directly (avoiding a host-side RGBA-to-RGB
+conversion) at a fraction of the size of an f32 tensor. On a discrete GPU, frames are staged into a
+reused pinned host buffer so the upload runs as an async DMA while the copy of the image that
+`Results` keeps is made on the CPU (saving about 0.9 ms per 4K frame on an RTX 4000 Ada). On
+coherent unified-memory GPUs with hardware host page tables (DGX Spark, Grace-Blackwell, Jetson
+Thor), the kernel reads host pixel buffers directly with zero copy (no H2D copy at all); other
+integrated GPUs fall back to a pageable copy.
 
-On `TensorRt`, a model with static f32 batch-1 input and outputs (the default export) also replays its engine as one
-CUDA graph, which cut inference by up to about a quarter on an RTX 4000 Ada (yolo26n 0.95 to 0.7 ms). The graph is
-captured while the model loads, so CUDA work of your own on another thread during a load can fail.
+On both `TensorRT` and `CUDA` EPs, a model with static f32 inputs and outputs of any batch size
+(batch-1 only for `Semantic`) also replays inference as a single CUDA graph, which cut inference by
+up to about a quarter on an RTX 4000 Ada (yolo26n 0.95 to 0.7 ms). The graph is captured while the
+model loads and is re-captured if inference is invoked from another thread, so CUDA work of your own
+on another thread during load or a thread switch can fail.
 
 ## CLI
 

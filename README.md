@@ -712,7 +712,7 @@ cargo build --release --features cuda
 # NVIDIA TensorRT
 cargo build --release --features tensorrt
 
-# NVIDIA GPU preprocessing + zero-copy TensorRT input (fastest; needs CUDA toolkit)
+# NVIDIA GPU preprocessing + zero-copy CUDA/TensorRT input (fastest; needs CUDA toolkit)
 cargo build --release --features cuda-preprocess
 
 # Apple CoreML (macOS/iOS)
@@ -745,7 +745,7 @@ Providers missing from the chosen build are then absent at runtime: the default 
 
 > `openvino` uses a prebuilt ONNX Runtime with the OpenVINO provider (Linux x64 and Windows x64). The provider needs the OpenVINO runtime installed on the machine, and a `--device xpu` or `npu` run stops with an install hint when it is missing, while `cpu` falls back to the plain CPU.
 
-**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `cpu`, `xpu` (the Intel GPU, `xpu:1` for the second one) and `npu`, the PyTorch device names Ultralytics uses, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
+**OpenVINO IR models:** with the `openvino-native` feature (it can be combined with `openvino`), `--model` also takes a native OpenVINO export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task (detect, segment, semantic, depth, classify, pose, obb) runs on `cpu`, `xpu` (the Intel GPU, `xpu:1` for the second one) and `npu`, the PyTorch device names Ultralytics uses, and from Rust with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install, the runtime is loaded when the first model opens. Both `openvino` and `openvino-native` cache compiled `cpu` and `npu` models under `<model_dir>/.ov_cache/<model_stem>_<device>/` when writable (`xpu`/GPU skips `.ov_cache/` because the GPU driver caches kernels itself; add `.ov_cache/` to `.gitignore`). Setup and details are in [`docs/OPENVINO.md`](docs/OPENVINO.md).
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # FP32, add quantize=16, quantize=8, dynamic=True or batch=4
@@ -756,36 +756,36 @@ ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --
 
 Default features (enabled unless `--no-default-features` is passed): `annotate`, `visualize`.
 
-| Feature           | Description                                                                                           |
-| ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `annotate`        | Image annotation for `--save` (default)                                                               |
-| `visualize`       | Real-time window display for `--show` (default)                                                       |
-| `video`           | Video file decoding/encoding (requires FFmpeg)                                                        |
-| `track`           | Object tracking: the `track` command and `Tracker`                                                    |
-| `cuda`            | NVIDIA CUDA support                                                                                   |
-| `tensorrt`        | NVIDIA TensorRT optimization (includes `cuda`)                                                        |
-| `cuda-preprocess` | GPU preprocessing + zero-copy TensorRT input (needs CUDA toolkit; see [`docs/CUDA.md`](docs/CUDA.md)) |
-| `coreml`          | Apple CoreML (macOS/iOS)                                                                              |
-| `openvino`        | Intel OpenVINO (Linux and Windows x64)                                                                |
-| `openvino-native` | Loads native OpenVINO IR (`.xml`) models, see [`docs/OPENVINO.md`](docs/OPENVINO.md)                  |
-| `onednn`          | Intel oneDNN                                                                                          |
-| `rocm`            | AMD ROCm (needs your own ONNX Runtime build, none is published)                                       |
-| `migraphx`        | AMD MIGraphX (Linux x64, `--device migraphx:0`)                                                       |
-| `directml`        | DirectML (Windows)                                                                                    |
-| `nnapi`           | Android Neural Networks API                                                                           |
-| `qnn`             | Qualcomm Neural Networks                                                                              |
-| `xnnpack`         | XNNPACK (cross-platform)                                                                              |
-| `acl`             | ARM Compute Library                                                                                   |
-| `tvm`             | Apache TVM                                                                                            |
-| `rknpu`           | Rockchip NPU                                                                                          |
-| `cann`            | Huawei CANN                                                                                           |
-| `webgpu`          | WebGPU                                                                                                |
-| `azure`           | Azure                                                                                                 |
-| `nvidia`          | Convenience: CUDA + TensorRT                                                                          |
-| `amd`             | Convenience: ROCm + MIGraphX                                                                          |
-| `intel`           | Convenience: OpenVINO + oneDNN                                                                        |
-| `mobile`          | Convenience: NNAPI + CoreML + QNN                                                                     |
-| `all`             | Convenience: annotate + visualize + video + track                                                     |
+| Feature           | Description                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `annotate`        | Image annotation for `--save` (default)                                                                                                 |
+| `visualize`       | Real-time window display for `--show` (default)                                                                                         |
+| `video`           | Video file decoding/encoding (requires FFmpeg)                                                                                          |
+| `track`           | Object tracking: the `track` command and `Tracker`                                                                                      |
+| `cuda`            | NVIDIA CUDA support                                                                                                                     |
+| `tensorrt`        | NVIDIA TensorRT optimization (includes `cuda`)                                                                                          |
+| `cuda-preprocess` | GPU preprocessing + zero-copy CUDA/TensorRT input (implies `cuda` + `tensorrt`; needs CUDA toolkit; see [`docs/CUDA.md`](docs/CUDA.md)) |
+| `coreml`          | Apple CoreML (macOS/iOS)                                                                                                                |
+| `openvino`        | Intel OpenVINO (Linux and Windows x64)                                                                                                  |
+| `openvino-native` | Loads native OpenVINO IR (`.xml`) models, see [`docs/OPENVINO.md`](docs/OPENVINO.md)                                                    |
+| `onednn`          | Intel oneDNN                                                                                                                            |
+| `rocm`            | AMD ROCm (needs your own ONNX Runtime build, none is published)                                                                         |
+| `migraphx`        | AMD MIGraphX (Linux x64, `--device migraphx:0`)                                                                                         |
+| `directml`        | DirectML (Windows)                                                                                                                      |
+| `nnapi`           | Android Neural Networks API                                                                                                             |
+| `qnn`             | Qualcomm Neural Networks                                                                                                                |
+| `xnnpack`         | XNNPACK (cross-platform)                                                                                                                |
+| `acl`             | ARM Compute Library                                                                                                                     |
+| `tvm`             | Apache TVM                                                                                                                              |
+| `rknpu`           | Rockchip NPU                                                                                                                            |
+| `cann`            | Huawei CANN                                                                                                                             |
+| `webgpu`          | WebGPU                                                                                                                                  |
+| `azure`           | Azure                                                                                                                                   |
+| `nvidia`          | Convenience: CUDA + TensorRT                                                                                                            |
+| `amd`             | Convenience: ROCm + MIGraphX                                                                                                            |
+| `intel`           | Convenience: OpenVINO + oneDNN                                                                                                          |
+| `mobile`          | Convenience: NNAPI + CoreML + QNN                                                                                                       |
+| `all`             | Convenience: annotate + visualize + video + track                                                                                       |
 
 ## 🌐 Browser / WebGPU (WASM)
 

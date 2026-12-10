@@ -187,9 +187,10 @@ a reasonable choice.
 Batching raises throughput but not single-frame latency: at batch 16 a frame waits for the other 15,
 so a webcam or video pipeline that wants the freshest frame should stay at batch 1.
 
-The GB10 is an integrated GPU, so the GPU preprocess path uploads each frame with a plain copy
-instead of the pinned staging buffer it uses on discrete GPUs; on the Spark that copy is the faster
-of the two.
+The GB10 is a coherent unified-memory GPU with hardware host page tables, so the GPU preprocess path
+reads host pixel buffers directly from the kernel with zero copy instead of copying through a
+staging buffer. Other integrated GPUs without coherent host page tables fall back to a pageable
+copy.
 
 The first TensorRT run builds an engine and takes tens of seconds; engines are cached under
 `.trt_cache/` next to the model and reused afterwards.
