@@ -1,3 +1,5 @@
+// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
 //! Scene text OCR: detect text regions with YOLO26-Text and read them with `PaddleOCR`.
 //!
 //! Takes an optional image path (defaulting to `assets/bus.jpg`), then an optional recognizer

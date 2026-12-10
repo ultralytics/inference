@@ -1,3 +1,5 @@
+// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
 //! Run inference on a video and write the annotated frames to an MP4 file.
 //!
 //! Requires the `annotate` and `video` features. Takes an optional video path or URL (defaulting

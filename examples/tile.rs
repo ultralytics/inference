@@ -1,3 +1,5 @@
+// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
 //! Tiled inference on large images using overlapping windows.
 //!
 //! Splits an image into overlapping 640px tiles, runs inference on each tile, and merges the

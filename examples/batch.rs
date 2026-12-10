@@ -1,3 +1,5 @@
+// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
 //! Batch inference over a directory, glob, or image source with `BatchProcessor`.
 //!
 //! Takes an optional source path (defaulting to `assets/`), then an optional model path
