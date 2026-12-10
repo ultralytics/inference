@@ -202,14 +202,19 @@ thread_local! {
 
 /// Borrow the cached label font (Arial Unicode for non-ASCII text) at the TrueType size `em` when
 /// given, as Ultralytics draws with PIL (`PxScale` is the line height, not the em), or else sized
-/// to match the `OpenCV` text of line width `lw`. Passes `None` while the font is not available.
+/// to match the `OpenCV` text of line width `lw`. Passes `None` without loading when `load` is
+/// false, or while the font is not available.
 #[allow(clippy::cast_precision_loss)]
 fn with_label_font<R>(
+    load: bool,
     unicode: bool,
     em: Option<f32>,
     lw: i32,
     f: impl FnOnce(Option<&mut LabelFont<'_>>) -> R,
 ) -> R {
+    if !load {
+        return f(None);
+    }
     FONT_CACHE.with_borrow_mut(|slots| {
         let slot = &mut slots[usize::from(unicode)];
         if slot.is_none() {
@@ -332,24 +337,19 @@ pub fn annotate_image_with_options(
         && (options.show_labels || options.show_conf)
         && (result.boxes.is_some() || result.obb.is_some());
     let need_font = box_labels || result.probs.is_some();
+    let unicode = need_font && result.names.values().any(|n| !n.is_ascii());
+    // Like Ultralytics, classification and non-ASCII names use a TrueType font at 3.5% of the mean
+    // side (PIL sizes are em sizes, `PxScale` is the line height), and other box labels are sized
+    // to match the OpenCV Hershey text of the line width.
+    let pil = unicode || result.probs.is_some();
+    let em = (side / 2.0 * 0.035).round_ties_even().max(12.0) as f32;
 
     draw_semantic_mask(&mut img, result);
-    if need_font {
-        let unicode = result.names.values().any(|n| !n.is_ascii());
-        // Like Ultralytics, classification and non-ASCII names use a TrueType font at 3.5% of the
-        // mean side (PIL sizes are em sizes, `PxScale` is the line height), and other box labels
-        // are sized to match the OpenCV Hershey text of the line width.
-        let pil = unicode || result.probs.is_some();
-        let em = (side / 2.0 * 0.035).round_ties_even().max(12.0) as f32;
-        with_label_font(unicode, pil.then_some(em), lw, |mut font| {
-            draw_detection(&mut img, result, font.as_deref_mut(), options, lw);
-            draw_pose(&mut img, result, options, lw);
-            draw_classification(&mut img, result, font, options.top_k);
-        });
-    } else {
-        draw_detection(&mut img, result, None, options, lw);
+    with_label_font(need_font, unicode, pil.then_some(em), lw, |mut font| {
+        draw_detection(&mut img, result, font.as_deref_mut(), options, lw);
         draw_pose(&mut img, result, options, lw);
-    }
+        draw_classification(&mut img, result, font, options.top_k);
+    });
 
     draw_depth_map(
         &mut img,
@@ -881,30 +881,27 @@ pub fn annotate_texts(
         .line_width
         .map_or(2, |lw| lw.min(i32::MAX as u32) as i32);
     let colors = (Rgb([0, 255, 0]), Rgb([0, 0, 0]));
-    let draw = |img: &mut image::RgbImage, mut font: Option<&mut LabelFont<'_>>| {
-        for t in texts {
-            let label = match (options.show_labels, options.show_conf) {
-                (true, true) => format!("{} {:.2}", t.text, t.confidence),
-                (true, false) => t.text.clone(),
-                (false, _) => String::new(),
-            };
-            let label = Some(label.as_str()).filter(|l| !l.is_empty());
-            draw_shape(img, font.as_deref_mut(), &t.polygon, label, colors, lw);
-        }
-    };
-    if (options.show_labels || options.show_conf) && !texts.is_empty() {
-        // Python draws every label with PIL at 6 px per line width, at least 12, once any is
-        // non-ASCII.
-        let unicode = texts.iter().any(|t| !t.text.is_ascii());
-        with_label_font(
-            unicode,
-            unicode.then_some((lw * 6).max(12) as f32),
-            lw,
-            |font| draw(&mut img, font),
-        );
-    } else {
-        draw(&mut img, None);
-    }
+    // Python draws every label with PIL at 6 px per line width, at least 12, once any is
+    // non-ASCII.
+    let unicode = texts.iter().any(|t| !t.text.is_ascii());
+    let em = unicode.then_some((lw * 6).max(12) as f32);
+    with_label_font(
+        options.show_labels && !texts.is_empty(),
+        unicode,
+        em,
+        lw,
+        |mut font| {
+            for t in texts {
+                let label = match (options.show_labels, options.show_conf) {
+                    (true, true) => format!("{} {:.2}", t.text, t.confidence),
+                    (true, false) => t.text.clone(),
+                    (false, _) => String::new(),
+                };
+                let label = Some(label.as_str()).filter(|l| !l.is_empty());
+                draw_shape(&mut img, font.as_deref_mut(), &t.polygon, label, colors, lw);
+            }
+        },
+    );
     DynamicImage::ImageRgb8(img)
 }
 
@@ -1017,7 +1014,7 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     let (n_masks, mh, mw) = masks.data.dim();
     let count = boxes.len().min(n_masks);
     let (width, height) = img.dimensions();
-    if count == 0 || width == 0 || height == 0 || mh == 0 || mw == 0 {
+    if count == 0 {
         return;
     }
     let (xyxy, cls) = (boxes.xyxy(), boxes.cls());
