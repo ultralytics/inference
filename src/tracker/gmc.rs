@@ -176,16 +176,16 @@ impl Gray {
         Padded::build(w, self.h, false, |y, out| {
             let y = y as isize;
             let [a, b, c] = [-1, 0, 1].map(|dy| self.row(-1, y + dy, w + 2));
-            // Vertical pass: smoothed and differenced columns.
-            let col: Vec<(i32, i32)> = (0..w + 2)
-                .map(|x| {
-                    let (a, b, c) = (i32::from(a[x]), i32::from(b[x]), i32::from(c[x]));
-                    ((a + c) * 3 + b * 10, c - a)
-                })
-                .collect();
+            // Vertical pass: smoothed and differenced columns, rolled across the row.
+            let col = |x: usize| {
+                let (a, b, c) = (i32::from(a[x]), i32::from(b[x]), i32::from(c[x]));
+                ((a + c) * 3 + b * 10, c - a)
+            };
+            let (mut l, mut m) = (col(0), col(1));
             for (x, o) in out.iter_mut().enumerate() {
-                let (l, m, r) = (col[x], col[x + 1], col[x + 2]);
+                let r = col(x + 2);
                 *o = [(r.0 - l.0) as i16, ((l.1 + r.1) * 3 + m.1 * 10) as i16];
+                (l, m) = (m, r);
             }
         })
     }
@@ -208,26 +208,27 @@ impl Gray {
         let mut cov = vec![[0.0f64; 3]; w * h];
         cov.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
             let [a, b, c] = [-1, 0, 1].map(|dy| self.row(-1, y as isize + dy, w + 2));
-            let mut products: Vec<[f32; 3]> = (0..w)
-                .map(|x| {
-                    let p = |r: &[u8], dx: usize| f32::from(r[x + dx]);
-                    let smooth =
-                        |r| fma(p(r, 2), scale, fma(p(r, 1), 2.0 * scale, p(r, 0) * scale));
-                    let gx = fma(
-                        scale,
-                        (p(a, 2) - p(a, 0)) + (p(c, 2) - p(c, 0)),
-                        2.0 * scale * (p(b, 2) - p(b, 0)),
-                    );
-                    let gy = smooth(c) - smooth(a);
-                    [gx * gx, gx * gy, gy * gy]
-                })
-                .collect();
-            products.insert(0, products[1]);
-            products.push(products[w - 1]);
-            for (o, p) in out.iter_mut().zip(products.windows(3)) {
+            let product = |x: usize| {
+                let p = |r: &[u8], dx: usize| f32::from(r[x + dx]);
+                let smooth = |r| fma(p(r, 2), scale, fma(p(r, 1), 2.0 * scale, p(r, 0) * scale));
+                let gx = fma(
+                    scale,
+                    (p(a, 2) - p(a, 0)) + (p(c, 2) - p(c, 0)),
+                    2.0 * scale * (p(b, 2) - p(b, 0)),
+                );
+                let gy = smooth(c) - smooth(a);
+                [gx * gx, gx * gy, gy * gy]
+            };
+            // Reflect both borders like `OpenCV`'s default: column -1 reads product 1 and column w
+            // reads product w - 2.
+            let (mut prev, mut curr) = (product(1), product(0));
+            let mut next = prev;
+            for (x, o) in out.iter_mut().enumerate() {
                 *o = std::array::from_fn(|k| {
-                    f64::from(p[0][k]) + f64::from(p[1][k]) + f64::from(p[2][k])
+                    f64::from(prev[k]) + f64::from(curr[k]) + f64::from(next[k])
                 });
+                let after = if x + 2 < w { product(x + 2) } else { curr };
+                (prev, curr, next) = (curr, next, after);
             }
         });
         // The smaller eigenvalue of each summed structure tensor.
@@ -260,10 +261,14 @@ impl Gray {
             .collect();
         let mut found = rows.concat();
         // Strongest first, and of equals the later pixel, like OpenCV's sort.
-        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        let cmp = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1));
+        if found.len() > MAX_CORNERS {
+            found.select_nth_unstable_by(MAX_CORNERS, cmp);
+            found.truncate(MAX_CORNERS);
+        }
+        found.sort_unstable_by(cmp);
         found
             .into_iter()
-            .take(MAX_CORNERS)
             .map(|(_, i)| [(i % w) as f32, (i / w) as f32])
             .collect()
     }
@@ -482,18 +487,13 @@ fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Option<Warp> {
         state = (state & 0xFFFF_FFFF) * 4_164_903_690 + (state >> 32);
         (state & 0xFFFF_FFFF) as usize % n
     };
-    let inliers = |m: &[f64; 4]| -> Vec<usize> {
-        let h = [m[0], -m[1], m[2], m[1], m[0], m[3]].map(|v| v as f32);
-        (0..n)
-            .filter(|&i| {
-                let [x, y] = src[i];
-                let a = h[0] * x + h[1] * y + h[2] - dst[i][0];
-                let b = h[3] * x + h[4] * y + h[5] - dst[i][1];
-                a * a + b * b <= 9.0
-            })
-            .collect()
+    let is_inlier = |h: &[f32; 6], i: usize| {
+        let [x, y] = src[i];
+        let a = h[0] * x + h[1] * y + h[2] - dst[i][0];
+        let b = h[3] * x + h[4] * y + h[5] - dst[i][1];
+        a * a + b * b <= 9.0
     };
-    let (mut best, mut iters, mut i) = (Vec::new(), 2000, 0);
+    let (mut best_model, mut best_count, mut iters, mut i) = (None, 1, 2000, 0);
     while i < iters {
         i += 1;
         let a = uniform();
@@ -501,18 +501,21 @@ fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Option<Warp> {
         let Some(m) = fit(src, dst, &[a, b]) else {
             continue;
         };
-        let good = inliers(&m);
-        if good.len() > best.len().max(1) {
+        let h = [m[0], -m[1], m[2], m[1], m[0], m[3]].map(|v| v as f32);
+        let count = (0..n).filter(|&i| is_inlier(&h, i)).count();
+        if count > best_count {
             // Fewer iterations once enough points agree: log(1 - confidence) / log(1 - inliers^2).
-            let ratio = good.len() as f64 / n as f64;
+            let ratio = count as f64 / n as f64;
             let denom = (1.0 - ratio * ratio).max(f64::MIN_POSITIVE).ln();
             let num = 0.01f64.ln();
             if denom < 0.0 && -num < f64::from(iters) * -denom {
                 iters = (num / denom).round() as i32;
             }
-            best = good;
+            (best_model, best_count) = (Some(h), count);
         }
     }
+    let h = best_model?;
+    let best: Vec<usize> = (0..n).filter(|&i| is_inlier(&h, i)).collect();
     let [a, b, tx, ty] = fit(src, dst, &best)?;
     Some([[a, -b, tx], [b, a, ty]])
 }
@@ -584,14 +587,21 @@ impl Track {
                 };
             }
         }
-        self.mean = std::array::from_fn(|i| (0..8).map(|k| m[i][k] * self.mean[k]).sum());
+        self.mean = std::array::from_fn(|i| {
+            let b = i & !1;
+            m[i][b] * self.mean[b] + m[i][b + 1] * self.mean[b + 1]
+        });
         self.mean[0] += h[0][2];
         self.mean[1] += h[1][2];
         let mc: Mat8 = std::array::from_fn(|i| {
-            std::array::from_fn(|j| (0..8).map(|k| m[i][k] * self.cov[k][j]).sum())
+            let b = i & !1;
+            std::array::from_fn(|j| m[i][b] * self.cov[b][j] + m[i][b + 1] * self.cov[b + 1][j])
         });
         self.cov = std::array::from_fn(|i| {
-            std::array::from_fn(|j| (0..8).map(|k| mc[i][k] * m[j][k]).sum())
+            std::array::from_fn(|j| {
+                let b = j & !1;
+                mc[i][b] * m[j][b] + mc[i][b + 1] * m[j][b + 1]
+            })
         });
         if self.kind.xyah() {
             if self.last_observation[0] >= 0.0 {

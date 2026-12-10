@@ -13,6 +13,7 @@ impl Track {
     /// Start a track with a new id.
     pub(super) fn activate(&mut self, id: u64, frame: u32, c: &TrackerConfig) {
         self.id = id;
+        self.smooth_feat.clone_from(&self.curr_feat);
         self.state = State::Tracked;
         self.activated = frame == 1;
         (self.frame_id, self.start_frame) = (frame, frame);
@@ -60,9 +61,7 @@ impl Tracker {
         let iou = iou_distance(all, tracks, dets);
         let mut cost = fuse(&iou, c.fuse_score, all, dets);
         if c.tracker_type.ocsort() {
-            cost.zip_mut_with(&self.direction_cost(all, tracks, dets), |a, b| {
-                *a += f64::from(c.inertia) * b;
-            });
+            self.add_direction_cost(&mut cost, all, tracks, dets);
         }
         self.with_appearance(cost, &iou, all, tracks, dets)
     }
@@ -70,10 +69,10 @@ impl Tracker {
     /// One `BYTETracker.update` step for every tracker but `TrackTrack`.
     #[allow(clippy::too_many_lines)]
     pub(super) fn step(&mut self, dets: Vec<Track>, n_h: usize, warp: Option<Warp>) {
-        let c = self.config.clone();
-        let (kind, frame) = (c.tracker_type, self.frame_id);
         // One arena: tracked tracks, lost tracks, then high and low score detections.
         let (mut all, n_t, n_l) = self.arena(dets);
+        let c = &self.config;
+        let (kind, frame) = (c.tracker_type, self.frame_id);
         let high: Vec<usize> = (n_t + n_l..n_t + n_l + n_h).collect();
         let low: Vec<usize> = (n_t + n_l + n_h..all.len()).collect();
         let unconfirmed: Vec<usize> = (0..n_t).filter(|&i| !all[i].activated).collect();
@@ -93,13 +92,13 @@ impl Tracker {
         let mut apply = |all: &mut [Track], t: usize, d: usize, oru: bool| {
             let (track, det) = pair(all, t, d);
             if track.state == State::Tracked {
-                track.update(det, frame, &c, false);
+                track.update(det, frame, c, false);
                 activated.push(t);
             } else {
                 if oru {
                     track.reupdate(det.xyxy(), frame);
                 }
-                track.update(det, frame, &c, true);
+                track.update(det, frame, c, true);
                 refind.push(t);
             }
         };
@@ -146,7 +145,7 @@ impl Tracker {
         let (matches, u_unconfirmed, u_left) = assign(&self.dists(&all, &unconfirmed, &left), 0.7);
         for (t, d) in matches {
             let (track, det) = pair(&mut all, unconfirmed[t], left[d]);
-            track.update(det, frame, &c, false);
+            track.update(det, frame, c, false);
             activated.push(unconfirmed[t]);
         }
         for t in u_unconfirmed {
@@ -159,13 +158,13 @@ impl Tracker {
             let b = all[d].xyxy();
             let covered = |a: &Vec<[f32; 4]>| {
                 a.iter()
-                    .any(|a| calculate_iou(&b, a) >= c.init_iou_suppress)
+                    .any(|a| calculate_iou(&b, a) >= self.config.init_iou_suppress)
             };
-            if all[d].score < c.new_track_thresh || active.as_ref().is_some_and(covered) {
+            if all[d].score < self.config.new_track_thresh || active.as_ref().is_some_and(covered) {
                 continue;
             }
-            let id = self.next_id();
-            all[d].activate(id, frame, &c);
+            self.last_id += 1;
+            all[d].activate(self.last_id, frame, &self.config);
             activated.push(d);
             if let Some(a) = &mut active {
                 a.push(b);
@@ -211,24 +210,22 @@ impl Tracker {
             .filter(|&i| all[i].state != State::Removed)
             .collect();
         let (mut keep_t, mut keep_l) = (vec![true; tracked.len()], vec![true; lost.len()]);
-        for (p, &a) in tracked.iter().enumerate() {
-            for (q, &b) in lost.iter().enumerate() {
-                if 1.0 - all[a].iou(&all[b]) < 0.15 {
-                    let age = |t: &Track| t.frame_id - t.start_frame;
-                    if age(&all[a]) > age(&all[b]) {
-                        keep_l[q] = false;
-                    } else {
-                        keep_t[p] = false;
-                    }
+        let dist = iou_distance(&all, &tracked, &lost);
+        for ((p, q), &d) in dist.indexed_iter() {
+            if d < 0.15 {
+                let age = |t: &Track| t.frame_id - t.start_frame;
+                if age(&all[tracked[p]]) > age(&all[lost[q]]) {
+                    keep_l[q] = false;
+                } else {
+                    keep_t[p] = false;
                 }
             }
         }
-        let mut slots: Vec<Option<Track>> = all.into_iter().map(Some).collect();
         let mut take = |idx: Vec<usize>, keep: Vec<bool>| -> Vec<Track> {
             idx.into_iter()
                 .zip(keep)
                 .filter(|&(_, k)| k)
-                .filter_map(|(i, _)| slots[i].take())
+                .map(|(i, _)| std::mem::take(&mut all[i]))
                 .collect()
         };
         self.tracked = take(tracked, keep_t);
