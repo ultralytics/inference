@@ -7,24 +7,28 @@
 Runnable examples for the [`ultralytics-inference`](https://crates.io/crates/ultralytics-inference) library. Each example is a single file you run with `cargo run --example`. They show how to load and run [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26), [Ultralytics YOLO11](https://docs.ultralytics.com/models/yolo11), and [Ultralytics YOLOv8](https://docs.ultralytics.com/models/yolov8) models from Rust.
 
 > [!NOTE]
-> Model metadata (classes, task, image size) is read from the ONNX file, so Ultralytics YOLOv8, Ultralytics YOLO11, Ultralytics YOLO26, and RT-DETR models all work without extra configuration. The `basic`, `config`, and `annotate` examples take an optional image path and download a sample image when none is given.
+> Model metadata (classes, task, image size) is read from the ONNX file, so Ultralytics YOLOv8, Ultralytics YOLO11, Ultralytics YOLO26, and RT-DETR models all work without extra configuration. The `basic`, `config`, and `annotate` examples take an optional image path and download the default sample images when none is given.
 
 ## 📂 Examples
 
-| Example                 | Feature          | Description                                                          | Run                                                |
-| ----------------------- | ---------------- | -------------------------------------------------------------------- | -------------------------------------------------- |
-| [basic](basic.rs)       | none             | Load a YOLO or RT-DETR model, run inference, print detections        | `cargo run --example basic`                        |
-| [config](config.rs)     | none             | Set confidence, IoU, image size, and device                          | `cargo run --example config`                       |
-| [tasks](tasks.rs)       | none             | Summary for every task, plus raw arrays for segment, semantic, depth | `cargo run --example tasks`                        |
-| [annotate](annotate.rs) | `annotate`       | Draw boxes and labels, save the annotated image                      | `cargo run --example annotate --features annotate` |
-| [track](track.rs)       | `track`, `video` | Track objects across video frames, like Ultralytics `model.track()`  | `cargo run --example track --features track,video` |
+| Example                 | Feature             | Description                                                          | Run                                                   |
+| ----------------------- | ------------------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
+| [basic](basic.rs)       | none                | Load a YOLO or RT-DETR model, run inference, print detections        | `cargo run --example basic`                           |
+| [config](config.rs)     | none                | Set confidence, IoU, image size, and device                          | `cargo run --example config`                          |
+| [tasks](tasks.rs)       | none                | Summary for every task, plus raw arrays for segment, semantic, depth | `cargo run --example tasks`                           |
+| [ocr](ocr.rs)           | none                | Detect scene text with YOLO26-Text and read it with PaddleOCR        | `cargo run --example ocr`                             |
+| [batch](batch.rs)       | none                | Run buffered batch inference over a directory or glob of images      | `cargo run --example batch`                           |
+| [tile](tile.rs)         | none                | Run overlapping tiled inference on large images                      | `cargo run --example tile`                            |
+| [annotate](annotate.rs) | `annotate`          | Draw boxes and labels, save the annotated image                      | `cargo run --example annotate --features annotate`    |
+| [track](track.rs)       | `track`, `video`    | Track objects across video frames, like Ultralytics `model.track()`  | `cargo run --example track --features track,video`    |
+| [video](video.rs)       | `annotate`, `video` | Annotate video frames and encode them to an MP4 file                 | `cargo run --example video --features annotate,video` |
 
 ## ✅ How to Run
 
-Run any example from the repository root. The model and a sample image are downloaded on first use, so a network connection is needed once.
+Run any example from the repository root. The model and sample images are downloaded on first use, so a network connection is needed once.
 
 ```bash
-# Print detections for the sample image
+# Print detections for the default sample images
 cargo run --example basic
 
 # Use your own image
@@ -37,15 +41,31 @@ cargo run --example basic -- path/to/image.jpg rtdetr-l.onnx
 # Set thresholds, image size, and device
 cargo run --example config
 
+# Detect and recognize scene text (defaults to assets/bus.jpg and PP-OCRv6)
+cargo run --example ocr
+cargo run --example ocr -- path/to/sign.jpg korean_PP-OCRv5_mobile_rec.onnx
+
+# Run buffered batch inference over a directory or glob (defaults to assets/)
+cargo run --example batch
+cargo run --example batch -- "path/to/images/*.jpg" yolo26n.onnx
+
+# Run overlapping tiled inference on a large image (defaults to assets/bus.jpg)
+cargo run --example tile
+cargo run --example tile -- path/to/large_image.jpg
+
 # Annotate and save to runs/predict/annotated_*.jpg
 cargo run --example annotate --features annotate
 
 # Track objects in the sample video with the default tracktrack.yaml, or your own video with a tracker name or YAML file
 cargo run --example track --features track,video
 cargo run --example track --features track,video -- path/to/video.mp4 tracktrack.yaml
+
+# Annotate frames from a video and write them to an MP4 file (defaults to output.mp4)
+cargo run --example video --features annotate,video
+cargo run --example video --features annotate,video -- path/to/video.mp4 output.mp4 yolo26n.onnx
 ```
 
-The `tasks` example defaults to detection and works with the other tasks when you pass their model. The matching sample image is downloaded automatically. The segment, semantic, and depth branches also print the raw output array, which `ndarray` truncates with `...`:
+The `tasks` example defaults to detection and works with the other tasks when you pass their model. The matching sample images are downloaded automatically. The segment, semantic, and depth branches also print the raw output array, which `ndarray` truncates with `...`:
 
 ```bash
 cargo run --example tasks                       # detect (default)
@@ -79,7 +99,7 @@ cargo run --example basic -- image.jpg
 
 The default `nms=None` exports raw one-to-many outputs, with NMS handled by this library.
 For the other NMS modes and tasks, see [ONNX export options](../README.md#export-a-yolo-model-to-onnx).
-`basic` and `tasks` take the model path as an argument; for `config` and `annotate`, change the model path in the example.
+`basic`, `tasks`, `batch`, `tile`, and `video` take a model path argument (`ocr` takes a recognizer model argument); for `config`, `annotate`, and `track`, change the model path in the example.
 
 ## 🤝 Contributing
 
