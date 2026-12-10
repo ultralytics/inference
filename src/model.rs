@@ -162,7 +162,7 @@ fn gpu_work() -> std::sync::RwLockReadGuard<'static, ()> {
 ///
 /// let mut model = YOLOModel::load("yolo26n.onnx").unwrap();
 /// let results = model.predict("image.jpg").unwrap();
-/// println!("Found {} detections", results.len());
+/// println!("Found {} detections", results[0].len());
 /// ```
 pub struct YOLOModel {
     /// Bindings and their input must drop before the session and its CUDA stream.
@@ -216,18 +216,21 @@ pub struct YOLOModel {
     clippy::cast_possible_wrap
 )]
 impl YOLOModel {
-    /// Load a YOLO model from an ONNX file.
+    /// Load a YOLO model from an ONNX file, a known model name, or an `OpenVINO` IR export.
     ///
-    /// The model metadata (class names, task type, input size) is automatically
-    /// extracted from the ONNX model's custom metadata properties.
+    /// Known `YOLO26`/`YOLO11`/`YOLOv8` model names (e.g. `"yolo26n.onnx"` or `"yolo26n"`)
+    /// are auto-downloaded when not found locally. With the `openvino-native` feature, `path`
+    /// may also be an `OpenVINO` `.xml` file or export folder containing `.xml`, `.bin`, and
+    /// `metadata.yaml`. Model metadata (class names, task type, input size) is extracted
+    /// automatically, and a warm-up pass runs before returning.
     ///
     /// # Arguments
     ///
-    /// * `path` - Path to the ONNX model file.
+    /// * `path` - Path to an ONNX file, a known model name, or an `OpenVINO` `.xml` / export folder.
     ///
     /// # Errors
     ///
-    /// Returns an error if the model file doesn't exist or can't be loaded.
+    /// Returns an error if the model file doesn't exist (and isn't auto-downloadable) or can't be loaded.
     ///
     /// # Example
     ///
@@ -249,14 +252,18 @@ impl YOLOModel {
 
     /// Load a YOLO model with custom configuration.
     ///
+    /// Accepts an ONNX model path, a known `YOLO26`/`YOLO11`/`YOLOv8` model name (auto-downloaded
+    /// if missing locally), or an `OpenVINO` `.xml` file or export folder (requires
+    /// `openvino-native`). Runs a warm-up pass before returning.
+    ///
     /// # Arguments
     ///
-    /// * `path` - Path to the ONNX model file.
+    /// * `path` - Path to an ONNX file, a known model name, or an `OpenVINO` `.xml` / export folder.
     /// * `config` - Custom inference configuration.
     ///
     /// # Errors
     ///
-    /// Returns an error if the model file doesn't exist or can't be loaded.
+    /// Returns an error if the model file doesn't exist (and isn't auto-downloadable) or can't be loaded.
     pub fn load_with_config<P: AsRef<Path>>(path: P, config: InferenceConfig) -> Result<Self> {
         Self::load_session(path.as_ref(), config, true)
     }
@@ -1366,8 +1373,10 @@ impl YOLOModel {
 
     /// Warm up the model by running inference with a dummy input.
     ///
-    /// This pre-allocates memory and optimizes the execution graph for faster
-    /// subsequent inferences. Warmup is automatically called on first predict.
+    /// This pre-allocates memory and optimizes the execution graph (and captures a CUDA graph
+    /// when enabled) for faster subsequent inferences. [`Self::load`] and
+    /// [`Self::load_with_config`] already run this before returning, so calling it on a loaded
+    /// model is a no-op.
     pub fn warmup(&mut self) -> Result<()> {
         if self.warmed_up {
             return Ok(());
@@ -2125,7 +2134,8 @@ impl YOLOModel {
 
     /// Run inference on the default Ultralytics sample images.
     ///
-    /// Downloads default `bus.jpg` and `zidane.jpg` if not present, then runs inference on both.
+    /// Downloads the task's default sample images (`boats.jpg` for OBB; `bus.jpg` and
+    /// `zidane.jpg` for all other tasks) if not present, then runs inference on them.
     ///
     /// # Errors
     ///
