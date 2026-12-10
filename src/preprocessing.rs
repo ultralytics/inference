@@ -197,9 +197,7 @@ fn build_preprocess_result(
     let tensor = if let DynamicImage::ImageRgba8(rgba) = image {
         fused_zerocopy_preprocess::<4>(rgba.as_raw(), orig_width, orig_height, target_size, &geom)
     } else {
-        let rgb = image
-            .as_rgb8()
-            .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed);
+        let rgb = as_rgb8(image);
         fused_zerocopy_preprocess::<3>(rgb.as_raw(), orig_width, orig_height, target_size, &geom)
     };
 
@@ -566,6 +564,20 @@ fn image_to_tensor<T: Clone>(
     tensor
 }
 
+/// Borrow the RGB8 buffer of `image`, converting only when it has another pixel layout.
+pub(crate) fn as_rgb8(image: &DynamicImage) -> Cow<'_, RgbImage> {
+    image
+        .as_rgb8()
+        .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed)
+}
+
+/// Convert an owned [`RgbImage`] into an HWC `Array3<u8>` without copying its pixels.
+pub(crate) fn rgb_to_array(rgb: RgbImage) -> Array3<u8> {
+    let (width, height) = rgb.dimensions();
+    Array3::from_shape_vec((height as usize, width as usize, 3), rgb.into_raw())
+        .expect("Failed to create array from image pixels")
+}
+
 /// Convert a `DynamicImage` to an HWC ndarray.
 ///
 /// # Panics
@@ -573,12 +585,7 @@ fn image_to_tensor<T: Clone>(
 /// Panics if the array cannot be created from the image pixels (e.g. dimension mismatch).
 #[must_use]
 pub fn image_to_array(image: &DynamicImage) -> Array3<u8> {
-    let rgb = image.to_rgb8();
-    let (width, height) = rgb.dimensions();
-    let pixels = rgb.into_raw();
-
-    Array3::from_shape_vec((height as usize, width as usize, 3), pixels)
-        .expect("Failed to create array from image pixels")
+    rgb_to_array(image.to_rgb8())
 }
 
 /// Scale coordinates from model output space back to original image space.
@@ -755,9 +762,7 @@ fn center_crop_image(
     };
 
     // Resize first, borrowing the samples of an RGB8 image like `build_preprocess_result`.
-    let rgb = image
-        .as_rgb8()
-        .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed);
+    let rgb = as_rgb8(image);
     let Ok(src_image) = ImageRef::new(src_w, src_h, rgb.as_raw(), PixelType::U8x3) else {
         return blank();
     };

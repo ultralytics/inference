@@ -194,7 +194,7 @@ impl Default for InferenceConfig {
             rect: Self::DEFAULT_RECT,
             tile: None,
             tile_overlap: Self::DEFAULT_TILE_OVERLAP,
-            retina_masks: true,
+            retina_masks: Self::DEFAULT_RETINA_MASKS,
             classes: None,
             cuda_preprocess: Self::DEFAULT_CUDA_PREPROCESS,
             cuda_memory_limit: None,
@@ -225,6 +225,8 @@ impl InferenceConfig {
     pub const DEFAULT_RECT: bool = true;
     /// Default fraction of each tile shared with its neighbor.
     pub const DEFAULT_TILE_OVERLAP: f32 = 0.2;
+    /// Default for building segmentation masks at the original image size.
+    pub const DEFAULT_RETINA_MASKS: bool = true;
     /// Default input image size for standard YOLO models (height, width).
     pub const DEFAULT_IMGSZ: (usize, usize) = (640, 640);
     /// Default input image size for OBB models (height, width).

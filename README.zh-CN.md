@@ -310,7 +310,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 
 | 选项                      | 简写 | 说明                                                                                                                                                                  | 默认值                                                          |
 | ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `--model`                 | `-m` | ONNX 模型文件路径；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                                                       | `yolo26n.onnx`                                                  |
+| `--model`                 | `-m` | ONNX 模型文件路径，或 OpenVINO `.xml` 文件或导出文件夹；若为已知 YOLOv8/YOLO11/YOLO26 名称则自动下载                                                                  | `yolo26n.onnx`                                                  |
 | `--task`                  |      | 任务类型（`detect`、`segment`、`semantic`\*、`depth`\*、`classify`、`pose`、`obb`）；省略 `--model` 时选择 nano 模型                                                  | `detect`                                                        |
 | `--source`                | `-s` | 输入源（图片、目录、glob、视频、摄像头索引或 URL）                                                                                                                    | 与任务相关的 Ultralytics URL 资源                               |
 | `--conf`                  |      | 置信度阈值                                                                                                                                                            | `0.25`（`track` 为 `0.1`）                                      |
@@ -702,7 +702,7 @@ cargo build --release --features cuda
 # NVIDIA TensorRT
 cargo build --release --features tensorrt
 
-# NVIDIA GPU 预处理 + TensorRT 零拷贝输入（最快；需要 CUDA toolkit）
+# NVIDIA GPU 预处理 + CUDA/TensorRT 零拷贝输入（最快；需要 CUDA toolkit）
 cargo build --release --features cuda-preprocess
 
 # Apple CoreML（macOS/iOS）
@@ -746,36 +746,36 @@ ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --
 
 默认 features（除非传入 `--no-default-features`）：`annotate`、`visualize`。
 
-| Feature           | 说明                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------- |
-| `annotate`        | 为 `--save` 提供图片标注（默认）                                                         |
-| `visualize`       | 为 `--show` 提供实时窗口显示（默认）                                                     |
-| `video`           | 视频文件解码/编码（需要 FFmpeg）                                                         |
-| `track`           | 目标跟踪：`track` 命令和 `Tracker`                                                       |
-| `cuda`            | NVIDIA CUDA 支持                                                                         |
-| `tensorrt`        | NVIDIA TensorRT 优化（包含 `cuda`）                                                      |
-| `cuda-preprocess` | GPU 预处理 + TensorRT 零拷贝输入（需要 CUDA toolkit；见 [`docs/CUDA.md`](docs/CUDA.md)） |
-| `coreml`          | Apple CoreML（macOS/iOS）                                                                |
-| `openvino`        | Intel OpenVINO（Linux 和 Windows x64）                                                   |
-| `openvino-native` | 加载原生 OpenVINO IR（`.xml`）模型，见 [`docs/OPENVINO.md`](docs/OPENVINO.md)            |
-| `onednn`          | Intel oneDNN                                                                             |
-| `rocm`            | AMD ROCm（需自行构建 ONNX Runtime，官方未发布）                                          |
-| `migraphx`        | AMD MIGraphX（Linux x64，`--device migraphx:0`）                                         |
-| `directml`        | DirectML（Windows）                                                                      |
-| `nnapi`           | Android Neural Networks API                                                              |
-| `qnn`             | Qualcomm Neural Networks                                                                 |
-| `xnnpack`         | XNNPACK（跨平台）                                                                        |
-| `acl`             | ARM Compute Library                                                                      |
-| `tvm`             | Apache TVM                                                                               |
-| `rknpu`           | Rockchip NPU                                                                             |
-| `cann`            | Huawei CANN                                                                              |
-| `webgpu`          | WebGPU                                                                                   |
-| `azure`           | Azure                                                                                    |
-| `nvidia`          | 便捷组合：CUDA + TensorRT                                                                |
-| `amd`             | 便捷组合：ROCm + MIGraphX                                                                |
-| `intel`           | 便捷组合：OpenVINO + oneDNN                                                              |
-| `mobile`          | 便捷组合：NNAPI + CoreML + QNN                                                           |
-| `all`             | 便捷组合：annotate + visualize + video + track                                           |
+| Feature           | 说明                                                                                                                    |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `annotate`        | 为 `--save` 提供图片标注（默认）                                                                                        |
+| `visualize`       | 为 `--show` 提供实时窗口显示（默认）                                                                                    |
+| `video`           | 视频文件解码/编码（需要 FFmpeg）                                                                                        |
+| `track`           | 目标跟踪：`track` 命令和 `Tracker`                                                                                      |
+| `cuda`            | NVIDIA CUDA 支持                                                                                                        |
+| `tensorrt`        | NVIDIA TensorRT 优化（包含 `cuda`）                                                                                     |
+| `cuda-preprocess` | GPU 预处理 + CUDA/TensorRT 零拷贝输入（包含 `cuda` + `tensorrt`；需要 CUDA toolkit；见 [`docs/CUDA.md`](docs/CUDA.md)） |
+| `coreml`          | Apple CoreML（macOS/iOS）                                                                                               |
+| `openvino`        | Intel OpenVINO（Linux 和 Windows x64）                                                                                  |
+| `openvino-native` | 加载原生 OpenVINO IR（`.xml`）模型，见 [`docs/OPENVINO.md`](docs/OPENVINO.md)                                           |
+| `onednn`          | Intel oneDNN                                                                                                            |
+| `rocm`            | AMD ROCm（需自行构建 ONNX Runtime，官方未发布）                                                                         |
+| `migraphx`        | AMD MIGraphX（Linux x64，`--device migraphx:0`）                                                                        |
+| `directml`        | DirectML（Windows）                                                                                                     |
+| `nnapi`           | Android Neural Networks API                                                                                             |
+| `qnn`             | Qualcomm Neural Networks                                                                                                |
+| `xnnpack`         | XNNPACK（跨平台）                                                                                                       |
+| `acl`             | ARM Compute Library                                                                                                     |
+| `tvm`             | Apache TVM                                                                                                              |
+| `rknpu`           | Rockchip NPU                                                                                                            |
+| `cann`            | Huawei CANN                                                                                                             |
+| `webgpu`          | WebGPU                                                                                                                  |
+| `azure`           | Azure                                                                                                                   |
+| `nvidia`          | 便捷组合：CUDA + TensorRT                                                                                               |
+| `amd`             | 便捷组合：ROCm + MIGraphX                                                                                               |
+| `intel`           | 便捷组合：OpenVINO + oneDNN                                                                                             |
+| `mobile`          | 便捷组合：NNAPI + CoreML + QNN                                                                                          |
+| `all`             | 便捷组合：annotate + visualize + video + track                                                                          |
 
 ## 🌐 浏览器 / WebGPU（WASM）
 
@@ -788,7 +788,7 @@ ultralytics-inference predict --model yolo26n_openvino_model --source bus.jpg --
 [`ort-web`](https://ort.pyke.io/backends/web) 桥接），`.tflite` 模型使用
 [**LiteRT.js**](https://developers.google.com/edge/litert/web)。
 
-它以 [`@ultralytics/yolo`](web/README.md) npm 包形式发布：
+它以 [`@ultralytics/yolo`](web/README.zh-CN.md) npm 包形式发布：
 
 ```ts
 import { YOLO } from "@ultralytics/yolo";
@@ -811,10 +811,10 @@ console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 加载的模型。LiteRT.js（Google 的 Web 版 LiteRT）是可选项，且在 WebGPU 上
 **比 ONNX Runtime Web 快 1.2 至 1.5 倍**：将 `YOLO.load` 指向 Ultralytics 导出的 `.tflite`
 模型，并在安装本包的同时执行 `npm install @litertjs/core` 即可。详见
-[LiteRT.js 章节](web/README.md#-litertjs-backend)。
+[LiteRT.js 章节](web/README.zh-CN.md#-litertjs-后端)。
 
 浏览器绑定位于 [`crates/web`](crates/web)（`ultralytics-inference-web` cdylib），
-JS/TS 封装与构建说明见 [`web/`](web/README.md)。需要支持 WebGPU 的浏览器以及安全
+JS/TS 封装与构建说明见 [`web/`](web/README.zh-CN.md)。需要支持 WebGPU 的浏览器以及安全
 上下文（`https`/`localhost`）。
 
 ## 📦 依赖
@@ -848,6 +848,13 @@ JS/TS 封装与构建说明见 [`web/`](web/README.md)。需要支持 WebGPU 的
 | ------------- | ----------------------- |
 | `minifb`      | 窗口创建和缓冲区显示    |
 | `ffmpeg-next` | 视频解码/编码（ffmpeg） |
+
+### 可选依赖（用于硬件加速）
+
+| Crate      | Feature           | 用途                                               |
+| ---------- | ----------------- | -------------------------------------------------- |
+| `cudarc`   | `cuda-preprocess` | 用于融合 GPU 预处理的 CUDA 驱动 / NVRTC 绑定       |
+| `openvino` | `openvino-native` | 用于原生 OpenVINO IR（`.xml`）的运行时动态链接绑定 |
 
 ### 视频支持（FFmpeg）
 

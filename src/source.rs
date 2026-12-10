@@ -33,11 +33,15 @@ pub(crate) fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
     decode_image(reader)
 }
 
+/// Check if `path` has an ASCII case-insensitive extension in `exts`.
+fn has_extension(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|ext| exts.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
 /// Check if a path is an image file based on extension.
 fn is_image_file(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| {
-        IMAGE_EXTENSIONS.contains(&ext.to_string_lossy().to_lowercase().as_str())
-    })
+    has_extension(path, &IMAGE_EXTENSIONS)
 }
 
 /// Represents different input sources for inference.
@@ -152,9 +156,7 @@ impl From<&str> for Source {
             return Self::Directory(path);
         }
 
-        if path.extension().is_some_and(|ext| {
-            VIDEO_EXTENSIONS.contains(&ext.to_string_lossy().to_lowercase().as_str())
-        }) {
+        if has_extension(&path, &VIDEO_EXTENSIONS) {
             return Self::Video(path);
         }
 
@@ -508,14 +510,7 @@ impl SourceIterator {
 
     /// Download an image from a URL.
     fn download_image(url: &str) -> Result<DynamicImage> {
-        let config = ureq::Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .build(),
-            )
-            .build();
-        let mut response = ureq::Agent::new_with_config(config)
+        let mut response = crate::download::http_agent()
             .get(url)
             .call()
             .map_err(|e| InferenceError::ImageError(format!("Failed to download {url}: {e}")))?
