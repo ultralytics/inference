@@ -219,6 +219,8 @@ impl Gray {
                 let gy = smooth(c) - smooth(a);
                 [gx * gx, gx * gy, gy * gy]
             };
+            // Reflect both borders like `OpenCV`'s default: column -1 reads product 1 and column w
+            // reads product w - 2.
             let (mut prev, mut curr) = (product(1), product(0));
             let mut next = prev;
             for (x, o) in out.iter_mut().enumerate() {
@@ -242,38 +244,22 @@ impl Gray {
         });
         // Local maxima above the quality floor, away from the border.
         let floor = eig.iter().copied().fold(0.0, f32::max) * QUALITY;
-        let push_row = |acc: &mut Vec<(f32, usize)>, y: usize| {
-            for x in 1..w - 1 {
-                let v = eig[y * w + x];
-                if v > floor
-                    && (y - 1..=y + 1).all(|j| eig[j * w + x - 1..][..3].iter().all(|&n| n <= v))
-                {
-                    acc.push((v, y * w + x));
-                }
-            }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut found = (1..h - 1)
+        let rows: Vec<Vec<(f32, usize)>> = (1..h - 1)
             .into_par_iter()
-            .fold(Vec::new, |mut acc, y| {
-                push_row(&mut acc, y);
-                acc
+            .map(|y| {
+                (1..w - 1)
+                    .filter_map(|x| {
+                        let v = eig[y * w + x];
+                        let peak = || {
+                            (y - 1..=y + 1)
+                                .all(|j| eig[j * w + x - 1..][..3].iter().all(|&n| n <= v))
+                        };
+                        (v > floor && peak()).then_some((v, y * w + x))
+                    })
+                    .collect()
             })
-            .reduce(Vec::new, |mut a, mut b| {
-                if a.len() < b.len() {
-                    std::mem::swap(&mut a, &mut b);
-                }
-                a.extend(b);
-                a
-            });
-        #[cfg(target_arch = "wasm32")]
-        let mut found = {
-            let mut acc = Vec::new();
-            for y in 1..h - 1 {
-                push_row(&mut acc, y);
-            }
-            acc
-        };
+            .collect();
+        let mut found = rows.concat();
         // Strongest first, and of equals the later pixel, like OpenCV's sort.
         let cmp = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1));
         if found.len() > MAX_CORNERS {
