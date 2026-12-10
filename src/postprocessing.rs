@@ -1015,12 +1015,14 @@ fn postprocess_segment(
     // output0: [1, 4 + nc + nm, 8400]
     // output1: [1, nm, 160, 160] (protos)
 
-    // Derive nm from the protos tensor, or when protos are malformed from the head's axis 1, where
-    // segment exports put the 4 + nc + nm features (the axes are ambiguous when preds < features).
+    // Derive nm from the protos tensor, or when protos are malformed from the head's feature axis,
+    // found with the same layout rule the decoder uses.
     let num_masks = if shape1.len() == 4 {
         shape1[1]
     } else {
-        shape0.get(1).map_or(0, |&f| f.saturating_sub(4 + nc))
+        let (_, transposed) = parse_transposed_shape(shape0, 0, 4 + nc);
+        let axis = shape0.len().saturating_sub(if transposed { 1 } else { 2 });
+        shape0.get(axis).map_or(0, |&f| f.saturating_sub(4 + nc))
     };
     let expected_features = 4 + nc + num_masks;
 
