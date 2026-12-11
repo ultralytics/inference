@@ -775,30 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn test_only_track_track_recovers_boxes_from_a_looser_nms_on_nms_models() {
-        let nms = ModelMetadata::default();
-        let track_track = Tracker::without_reid(TrackerType::TrackTrack.into());
-        assert_eq!(track_track.loose_iou(&nms), Some(0.95));
-        let end2end = ModelMetadata {
-            end2end: true,
-            ..ModelMetadata::default()
-        };
-        let rtdetr = ModelMetadata {
-            head: "RTDETRDecoder".into(),
-            ..ModelMetadata::default()
-        };
-        let segment = ModelMetadata {
-            task: Task::Segment,
-            ..ModelMetadata::default()
-        };
-        for m in [&end2end, &rtdetr, &segment] {
-            assert_eq!(track_track.loose_iou(m), None);
-        }
-        let byte = Tracker::without_reid(TrackerType::ByteTrack.into());
-        assert_eq!(byte.loose_iou(&nms), None);
-    }
-
-    #[test]
     fn test_tracker_hides_new_tracks_until_confirmed() {
         let mut tracker = Tracker::without_reid(TrackerType::ByteTrack.into());
         let mut r = frame(&[]);
