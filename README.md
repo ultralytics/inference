@@ -309,8 +309,8 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 `ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
 `model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
 
-`ultralytics-tracker` matches by motion alone, and also by detector appearance when the ONNX model has a `features` output,
-which Ultralytics exports with `model.export(format="onnx", embed=1)`.
+`ultralytics-tracker` matches by motion alone, and also by detector appearance when the model was exported with `embed=1`,
+which appends the finest Detect feature map as the last output: `model.export(format="onnx", embed=1)`.
 
 `--help` and `--version` are also supported as standard flag aliases.
 

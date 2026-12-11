@@ -37,7 +37,7 @@ const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.
 
 /// The detector features of every box of `results`, or `None` when it has no boxes.
 ///
-/// `fmap` is the finest feature map of shape `[1, C, H, W]` that a `features` output holds. The
+/// `fmap` is the finest feature map of shape `[1, C, H, W]` that an `embed=1` output holds. The
 /// four points of a box are sampled bilinearly through the letterbox of `pre`, normalized per
 /// point and pooled to 256 values when `4 * C` allows. A rotated box takes its points inside its
 /// corners.

@@ -129,9 +129,6 @@ struct GraphIo {
     _allocator: ort::memory::Allocator,
 }
 
-/// The output that holds the finest detector feature map of an export with `features`.
-const FEATURES: &str = "features";
-
 /// Written during a CUDA graph capture (CUDA's global mode), read around every other GPU call.
 #[cfg(feature = "cuda-preprocess")]
 static GPU_WORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -211,7 +208,7 @@ pub struct YOLOModel {
     /// While a tracker asks for it, the NMS `IoU` of a second postprocess of each image, whose
     /// result follows the image's own one ([`crate::tracker::Tracker::loose_iou`]).
     pub(crate) loose_iou: Option<f32>,
-    /// While a tracker matches detector features, whether a `features` output is sampled for each
+    /// While a tracker matches detector features, whether the finest `embed` output is sampled for each
     /// result ([`crate::tracker::Tracker::uses_features`]).
     pub(crate) track_features: bool,
 }
@@ -1292,14 +1289,14 @@ impl YOLOModel {
             let converted = half::slice::HalfFloatSliceExt::to_f32_vec(data);
             Ok((std::borrow::Cow::Owned(converted), shape_to_usize(shape)))
         };
-        // The `features` output is read only for a tracker that matches it.
-        let (features, heads): (Vec<_>, Vec<_>) = output_names.iter().partition(|n| *n == FEATURES);
-        let bufs = heads.into_iter().map(extract).collect::<Result<Vec<_>>>()?;
+        // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
+        let (heads, features) =
+            output_names.split_at(output_names.len().saturating_sub(metadata.embed));
+        let bufs = heads.iter().map(extract).collect::<Result<Vec<_>>>()?;
         let feature_buf = features
-            .into_iter()
+            .first()
             .filter(|_| sample_features)
             .map(extract)
-            .next()
             .transpose()?;
         let views: Vec<(&[f32], Vec<usize>)> =
             bufs.iter().map(|(b, s)| (b.as_ref(), s.clone())).collect();
@@ -2142,15 +2139,13 @@ impl YOLOModel {
         let inference_shape = (dst_h as u32, dst_w as u32);
         let Some(outputs) = &outputs else {
             // The graph run left every output in `graph_io`'s host copies.
-            let (features, views): (Vec<_>, Vec<_>) = graph_mut(&mut self.graph_io)
+            let mut views: Vec<_> = graph_mut(&mut self.graph_io)
                 .into_iter()
                 .flat_map(|g| &g.outputs)
-                .zip(&self.output_names)
-                .map(|((_, d, s), name)| (name == FEATURES, (d.as_slice(), s.clone())))
-                .partition(|(is_features, _)| *is_features);
-            let views: Vec<_> = views.into_iter().map(|(_, v)| v).collect();
-            let feature_view =
-                (features.into_iter().next().filter(|_| self.track_features)).map(|(_, v)| v);
+                .map(|(_, d, s)| (d.as_slice(), s.clone()))
+                .collect();
+            let features = views.split_off(views.len().saturating_sub(self.metadata.embed));
+            let feature_view = features.into_iter().next().filter(|_| self.track_features);
             return Ok(Self::postprocess_batch_results(
                 &views,
                 &self.metadata,
@@ -2378,7 +2373,7 @@ impl YOLOModel {
                 .iter()
                 .map(crate::openvino::view)
                 .collect::<Result<Vec<_>>>()?;
-            // IR outputs are unnamed: past the head outputs, the last one is `features`.
+            // IR outputs are unnamed: the feature maps follow the head outputs, finest first.
             let heads = if self.metadata.task == Task::Segment {
                 2
             } else {
@@ -2395,7 +2390,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
-                features.last().filter(|_| self.track_features),
+                features.first().filter(|_| self.track_features),
             ));
         }
 

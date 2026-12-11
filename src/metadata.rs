@@ -46,6 +46,8 @@ pub struct ModelMetadata {
     pub channels: usize,
     /// Precision recorded by the model export metadata.
     pub quantize: Option<Quantization>,
+    /// Detect feature maps an export with `embed=n` appends as its last `n` outputs, finest first.
+    pub embed: usize,
     /// Class ID to class name mapping.
     pub names: Arc<HashMap<usize, String>>,
     /// Per-class colors from the optional `colors` metadata (`#rrggbb` strings indexed by class
@@ -123,6 +125,11 @@ impl ModelMetadata {
                         {
                             metadata.quantize = Self::parse_quantize(value)?;
                             quantize_set = true;
+                        }
+                        if let Some(n) = Self::parse_args_value(value, "embed")
+                            .and_then(|v| v.trim().parse().ok())
+                        {
+                            metadata.embed = n;
                         }
                         if half.is_none()
                             && let Some(value) = Self::parse_args_value(value, "half")
@@ -431,6 +438,7 @@ impl Default for ModelMetadata {
             imgsz: None,
             channels: 3,
             quantize: None,
+            embed: 0,
             names: Arc::new(HashMap::new()),
             colors: Arc::default(),
             end2end: false,
@@ -593,6 +601,16 @@ channels: 3
         )
         .unwrap();
         assert_eq!(metadata.quantize, Some(Quantization::Fp32));
+
+        let metadata =
+            ModelMetadata::from_yaml_str("args: {'half': False, 'embed': 2, 'nms': None}").unwrap();
+        assert_eq!(metadata.embed, 2);
+        assert_eq!(
+            ModelMetadata::from_yaml_str("args: {'embed': None}")
+                .unwrap()
+                .embed,
+            0
+        );
     }
 
     #[test]
