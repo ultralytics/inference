@@ -26,7 +26,7 @@
 //! - **All Tasks** - [Detection](https://docs.ultralytics.com/tasks/detect), [segmentation](https://docs.ultralytics.com/tasks/segment), [semantic segmentation](https://docs.ultralytics.com/tasks/semantic) and [depth estimation](https://docs.ultralytics.com/tasks/depth) (both YOLO26 only), [classification](https://docs.ultralytics.com/tasks/classify), [pose estimation](https://docs.ultralytics.com/tasks/pose), and [OBB](https://docs.ultralytics.com/tasks/obb)
 //! - **Ultralytics API** - Results API for easy migration
 //! - **Multiple Backends** - CPU, CUDA, `TensorRT`, `CoreML`, `OpenVINO` (ONNX Runtime EP and native `OpenVINO` IR `.xml` via `openvino-native`), and more
-//! - **Object Tracking** - `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, and `TrackTrack` (default) with camera motion compensation and `ReID` (`track` feature)
+//! - **Object Tracking** - `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack`, and `Ultralytics Tracker` (default) with camera motion compensation and `ReID` (`track` feature)
 //! - **Scene Text OCR** - `YOLO26-Text` detection with `PaddleOCR` recognition (`--ocr`, [`ocr::TextRecognizer`])
 //! - **Tiled Inference** - Overlapping-window inference for large images and small objects (`--tile`, [`InferenceConfig::with_tile`])
 //! - **Multiple Sources** - Images, directories, glob patterns, video, webcam, streams

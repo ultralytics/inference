@@ -1607,7 +1607,8 @@ impl YOLOModel {
     ///
     /// `tracker` is a tracker name (`ultralytics-tracker`, `botsort.yaml`, ...) or a YAML file with the keys
     /// of the Ultralytics tracker configs. Tracks carry over between calls until `tracker`
-    /// changes or [`Self::reset_tracker`] is called, as before a new video. A model from
+    /// changes or [`Self::reset_tracker`] is called, as before a new video. `Ultralytics Tracker`
+    /// reads `max_age` as seconds of a 30 FPS source here, while the CLI uses the video's own rate. A model from
     /// [`Self::load`] tracks at [`InferenceConfig::DEFAULT_TRACK_CONF`] like Ultralytics, since
     /// trackers need the low-score detections, and one from [`Self::load_with_config`] at its
     /// configured confidence.
@@ -1662,19 +1663,16 @@ impl YOLOModel {
         if let Some(track_conf) = self.track_conf {
             self.config.confidence_threshold = track_conf;
         }
-        if let Some(settings) = (self.tracker.as_ref()).map(|(_, t)| {
-            t.detector_settings(
-                self.config.confidence_threshold,
-                &self.metadata,
-                self.config.tile.is_some(),
-            )
-        }) {
-            (
-                self.config.confidence_threshold,
-                self.loose_iou,
-                self.track_features,
-            ) = settings;
-        }
+        let (_, t) = self.tracker.as_ref().expect("the tracker was just loaded");
+        (
+            self.config.confidence_threshold,
+            self.loose_iou,
+            self.track_features,
+        ) = t.detector_settings(
+            self.config.confidence_threshold,
+            &self.metadata,
+            self.config.tile.is_some(),
+        );
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
         self.track_features = false;

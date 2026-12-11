@@ -956,12 +956,10 @@ fn decode_views(
         .into_iter()
         .next()
         .filter(|_| settings.is_some_and(|s| s.2));
-    let recover = settings
-        .filter(|_| m.task == Task::Detect)
-        .map(|(conf, ..)| InferenceConfig {
-            confidence_threshold: conf,
-            ..config.clone()
-        });
+    let recover = settings.map(|(conf, ..)| InferenceConfig {
+        confidence_threshold: conf,
+        ..config.clone()
+    });
     let config = recover.as_ref().unwrap_or(config);
     let loose = settings
         .and_then(|s| s.1)

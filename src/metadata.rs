@@ -613,6 +613,17 @@ channels: 3
                 .embed,
             0
         );
+
+        // The block style `args:` of an OpenVINO `metadata.yaml`.
+        let metadata = ModelMetadata::from_yaml_str("args:\n  half: false\n  embed: 1").unwrap();
+        assert_eq!(metadata.embed, 1);
+
+        // A LiteRT `metadata.json` reaches the parser as one inline JSON line.
+        let metadata = ModelMetadata::from_yaml_str(
+            r#"args: {"imgsz":640,"half":false,"quantize":null,"embed":1}"#,
+        )
+        .unwrap();
+        assert_eq!((metadata.embed, metadata.quantize), (1, None));
     }
 
     #[test]
