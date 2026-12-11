@@ -253,7 +253,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -273,7 +273,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -303,6 +303,18 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ul
 ```
 
 `track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+
+`ultralytics-tracker` 默认仅按运动匹配；模型以 `embed=1` 导出（`ultralytics>=8.4.234`）时，还会按检测器外观匹配，`embed=1` 会把最细的 Detect 特征图追加为最后一个输出。支持 ONNX 和 OpenVINO IR 模型：
+
+```bash
+yolo export model=yolo26n.pt format=onnx embed=1
+```
+
+```python
+from ultralytics import YOLO
+
+YOLO("yolo26n.pt").export(format="onnx", embed=1)  # 或 format="openvino"
+```
 
 `--help` 和 `--version` 也可作为标准别名使用。
 
@@ -396,7 +408,7 @@ YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并�
 ```toml
 # crates.io 稳定版本
 [dependencies]
-ultralytics-inference = "0.0.68"
+ultralytics-inference = "0.0.69"
 ```
 
 ```toml
@@ -726,7 +738,7 @@ cargo build --release --features "cuda,tensorrt"
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.68", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.69", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
