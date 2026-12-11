@@ -22,10 +22,13 @@ pub enum TrackerType {
     DeepOcSort,
     /// `FastTrack`: `ByteTrack` with occlusion handling.
     FastTrack,
-    /// `TrackTrack`, the Ultralytics default: iterative association over a combined cost, with
+    /// `TrackTrack`: iterative association over a combined cost, with
     /// track-aware initialization.
-    #[default]
     TrackTrack,
+    /// `Ultralytics Tracker`, the Ultralytics default: a damped motion filter that weighs each
+    /// detection by its visibility and score.
+    #[default]
+    UltralyticsTracker,
 }
 
 impl FromStr for TrackerType {
@@ -41,8 +44,9 @@ impl FromStr for TrackerType {
             "deepocsort" => Ok(Self::DeepOcSort),
             "fasttrack" => Ok(Self::FastTrack),
             "tracktrack" => Ok(Self::TrackTrack),
+            "ultralytics-tracker" => Ok(Self::UltralyticsTracker),
             _ => Err(format!(
-                "Unknown tracker '{s}', expected botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
+                "Unknown tracker '{s}', expected ultralytics-tracker, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file"
             )),
         }
     }
@@ -106,13 +110,16 @@ pub struct TrackerConfig {
     pub new_track_thresh: f32,
     /// Frames a lost track is kept for.
     pub track_buffer: u32,
+    /// `Ultralytics Tracker`: seconds an unobserved track is kept for.
+    pub max_age: f32,
     /// Highest matching cost of the first association.
     pub match_thresh: f32,
     /// Weigh the `IoU` by the detection score when matching.
     pub fuse_score: bool,
-    /// Camera motion compensation (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`).
+    /// Camera motion compensation (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`, `Ultralytics Tracker`).
     pub gmc_method: GmcMethod,
-    /// Match by appearance too (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`).
+    /// Match by appearance too (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack` with a `ReID` model;
+    /// `Ultralytics Tracker` with the detector features of a model exported with `embed=1`).
     pub with_reid: bool,
     /// `ReID` ONNX model, downloaded when it is a known Ultralytics model. `auto` takes
     /// `yolo26n-reid.onnx`, since an ONNX detector has no features to reuse.
@@ -168,7 +175,7 @@ pub struct TrackerConfig {
 }
 
 impl Default for TrackerConfig {
-    /// The values of `tracktrack.yaml`, the Ultralytics default tracker.
+    /// The values of `ultralytics-tracker.yaml`, the Ultralytics default tracker.
     fn default() -> Self {
         TrackerType::default().into()
     }
@@ -184,6 +191,7 @@ impl From<TrackerType> for TrackerConfig {
             track_low_thresh: 0.1,
             new_track_thresh: 0.25,
             track_buffer: 30,
+            max_age: 10.0,
             match_thresh: 0.8,
             fuse_score: true,
             gmc_method: GmcMethod::SparseOptFlow,
@@ -220,6 +228,11 @@ impl From<TrackerType> for TrackerConfig {
                 new_track_thresh: 0.3,
                 gmc_method: GmcMethod::None,
                 appearance_thresh: 0.9,
+                ..base
+            },
+            TrackerType::UltralyticsTracker => Self {
+                new_track_thresh: 0.55,
+                with_reid: true,
                 ..base
             },
             TrackerType::TrackTrack => Self {
@@ -289,7 +302,7 @@ impl TrackerConfig {
                 v => v,
             };
             set_keys!(config, key, value;
-                track_high_thresh, track_low_thresh, new_track_thresh, track_buffer, match_thresh,
+                track_high_thresh, track_low_thresh, new_track_thresh, track_buffer, max_age, match_thresh,
                 fuse_score, gmc_method, with_reid, model, proximity_thresh, appearance_thresh,
                 delta_t, inertia, use_byte, alpha_fixed_emb, reset_velocity_offset_occ,
                 reset_pos_offset_occ, enlarge_bbox_occ, dampen_motion_occ,
@@ -309,6 +322,16 @@ mod tests {
     fn test_tracker_config_parsing() {
         assert_eq!("bytetrack.yaml".parse(), Ok(TrackerType::ByteTrack));
         assert_eq!("BoTSORT".parse(), Ok(TrackerType::BotSort));
+        assert_eq!(
+            "ultralytics-tracker.yaml".parse(),
+            Ok(TrackerType::UltralyticsTracker)
+        );
+        assert_eq!(
+            TrackerConfig::from_yaml("tracker_type: ultralytics-tracker\nmax_age: 4.5")
+                .unwrap()
+                .max_age,
+            4.5
+        );
         assert!("sort".parse::<TrackerType>().is_err());
         let c = TrackerConfig::from_yaml(
             "tracker_type: deepocsort # comment\ntrack_buffer: 60\nwith_reid: True\nmodel: auto\n",

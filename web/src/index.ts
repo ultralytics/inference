@@ -18,7 +18,7 @@
  * }
  *
  * // Tracks carry over between calls, like `model.track(persist=True)` in Ultralytics.
- * const tracked = await model.track(videoElement, { tracker: "tracktrack.yaml" });
+ * const tracked = await model.track(videoElement, { tracker: "ultralytics-tracker.yaml" });
  * console.log(tracked.boxes.map((box) => box.id));
  * ```
  */
@@ -239,8 +239,8 @@ export interface PredictOptions {
 /** Options for {@link YOLO.track}. */
 export interface TrackOptions extends PredictOptions {
   /**
-   * Tracker: `"botsort.yaml"`, `"bytetrack.yaml"`, `"ocsort.yaml"`, `"deepocsort.yaml"`, `"fasttrack.yaml"` or
-   * `"tracktrack.yaml"` (default, like Ultralytics). Changing it starts new tracks.
+   * Tracker: `"botsort.yaml"`, `"bytetrack.yaml"`, `"ocsort.yaml"`, `"deepocsort.yaml"`, `"fasttrack.yaml"`,
+   * `"tracktrack.yaml"` or `"ultralytics-tracker.yaml"` (default, like Ultralytics). Changing it starts new tracks.
    */
   tracker?: string;
 }
@@ -738,14 +738,14 @@ export class YOLO {
   /**
    * Run inference on the next frame of a video and track its objects, like Ultralytics
    * `model.track(persist=True)`: tracks carry over between calls and every tracked box gets an
-   * `id` (a frame with no track to show keeps its boxes without one, as in Ultralytics). Confidence defaults to `0.1` here, as in Ultralytics. Call {@link resetTracker}
+   * `id` (a frame with no track to show keeps its boxes without one, as in Ultralytics, except for `ultralytics-tracker.yaml`, which returns none until a track is confirmed). Confidence defaults to `0.1` here, as in Ultralytics. Call {@link resetTracker}
    * before a new video.
    *
    * @param image The frame to run on, as in {@link predict}.
    * @param options The {@link predict} options and the tracker.
    */
   async track(image: ImageInput, options?: TrackOptions): Promise<Results> {
-    return this.run(image, options, options?.tracker ?? "tracktrack.yaml");
+    return this.run(image, options, options?.tracker ?? "ultralytics-tracker.yaml");
   }
 
   /** Forget the tracks of {@link track}, so the next frame starts a new video. */

@@ -164,6 +164,7 @@ fn gpu_work() -> std::sync::RwLockReadGuard<'static, ()> {
 /// let results = model.predict("image.jpg").unwrap();
 /// println!("Found {} detections", results[0].len());
 /// ```
+#[allow(clippy::struct_excessive_bools)]
 pub struct YOLOModel {
     /// Bindings and their input must drop before the session and its CUDA stream.
     #[cfg(feature = "cuda-preprocess")]
@@ -207,6 +208,9 @@ pub struct YOLOModel {
     /// While a tracker asks for it, the NMS `IoU` of a second postprocess of each image, whose
     /// result follows the image's own one ([`crate::tracker::Tracker::loose_iou`]).
     pub(crate) loose_iou: Option<f32>,
+    /// While a tracker matches detector features, whether the finest `embed` output is sampled for each
+    /// result ([`crate::tracker::Tracker::detector_settings`]).
+    pub(crate) track_features: bool,
 }
 
 #[allow(
@@ -764,6 +768,7 @@ impl YOLOModel {
             #[cfg(feature = "track")]
             track_conf: None,
             loose_iou: None,
+            track_features: false,
             fp16_input,
             execution_provider: provider_name.to_string(),
             is_dynamic,
@@ -852,6 +857,7 @@ impl YOLOModel {
             #[cfg(feature = "track")]
             track_conf: None,
             loose_iou: None,
+            track_features: false,
             fp16_input: false,
             execution_provider: "OpenVINO".to_owned(),
             is_dynamic: false,
@@ -1134,6 +1140,7 @@ impl YOLOModel {
         speed: &Speed,
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
+        features: Option<&(&[f32], Vec<usize>)>,
     ) -> Vec<Vec<Results>> {
         let start_postprocess = Instant::now();
         let decode_one = |(i, (orig_img, pre)): (
@@ -1160,9 +1167,12 @@ impl YOLOModel {
             };
             let loose =
                 loose_iou.map(|iou| post(&config.clone().with_iou(iou), Array3::zeros((0, 0, 3))));
-            std::iter::once(post(config, orig_img))
-                .chain(loose)
-                .collect()
+            let mut main = post(config, orig_img);
+            if let Some(f) = features {
+                let (data, shape) = &Self::slice_batch_output(std::slice::from_ref(f), i)[0];
+                main.feats = crate::postprocessing::sample_features(data, shape, &main, pre);
+            }
+            std::iter::once(main).chain(loose).collect()
         };
         // Each image decodes independently, so a multi-image batch fans out across cores while
         // a single image runs inline without waking the thread pool.
@@ -1239,6 +1249,7 @@ impl YOLOModel {
         speed: &Speed,
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
+        sample_features: bool,
     ) -> Result<Vec<Vec<Results>>> {
         let output = |name: &String| {
             outputs
@@ -1267,22 +1278,29 @@ impl YOLOModel {
                 config,
             ));
         }
-        let bufs = output_names
-            .iter()
-            .map(|name| {
-                let output = output(name)?;
-                if let Ok((shape, data)) = output.try_extract_tensor::<f32>() {
-                    return Ok((std::borrow::Cow::Borrowed(data), shape_to_usize(shape)));
-                }
-                let (shape, data) = output.try_extract_tensor::<f16>().map_err(|e| {
-                    InferenceError::InferenceError(format!("Failed to extract output: {e}"))
-                })?;
-                let converted = half::slice::HalfFloatSliceExt::to_f32_vec(data);
-                Ok((std::borrow::Cow::Owned(converted), shape_to_usize(shape)))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let extract = |name: &String| {
+            let output = output(name)?;
+            if let Ok((shape, data)) = output.try_extract_tensor::<f32>() {
+                return Ok((std::borrow::Cow::Borrowed(data), shape_to_usize(shape)));
+            }
+            let (shape, data) = output.try_extract_tensor::<f16>().map_err(|e| {
+                InferenceError::InferenceError(format!("Failed to extract output: {e}"))
+            })?;
+            let converted = half::slice::HalfFloatSliceExt::to_f32_vec(data);
+            Ok((std::borrow::Cow::Owned(converted), shape_to_usize(shape)))
+        };
+        // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
+        let (heads, features) =
+            output_names.split_at(output_names.len().saturating_sub(metadata.embed));
+        let bufs = heads.iter().map(extract).collect::<Result<Vec<_>>>()?;
+        let feature_buf = features
+            .first()
+            .filter(|_| sample_features)
+            .map(extract)
+            .transpose()?;
         let views: Vec<(&[f32], Vec<usize>)> =
             bufs.iter().map(|(b, s)| (b.as_ref(), s.clone())).collect();
+        let feature_view = feature_buf.as_ref().map(|(b, s)| (b.as_ref(), s.clone()));
         Ok(Self::postprocess_batch_results(
             &views,
             metadata,
@@ -1293,6 +1311,7 @@ impl YOLOModel {
             speed,
             inference_shape,
             loose_iou,
+            feature_view.as_ref(),
         ))
     }
 
@@ -1586,9 +1605,10 @@ impl YOLOModel {
     /// Run inference on an image file and track its objects across calls, like Ultralytics
     /// `model.track(source, tracker=..., persist=True)`.
     ///
-    /// `tracker` is a tracker name (`tracktrack`, `botsort.yaml`, ...) or a YAML file with the keys
+    /// `tracker` is a tracker name (`ultralytics-tracker`, `botsort.yaml`, ...) or a YAML file with the keys
     /// of the Ultralytics tracker configs. Tracks carry over between calls until `tracker`
-    /// changes or [`Self::reset_tracker`] is called, as before a new video. A model from
+    /// changes or [`Self::reset_tracker`] is called, as before a new video. `Ultralytics Tracker`
+    /// reads `max_age` as seconds of a 30 FPS source here, while the CLI uses the video's own rate. A model from
     /// [`Self::load`] tracks at [`InferenceConfig::DEFAULT_TRACK_CONF`] like Ultralytics, since
     /// trackers need the low-score detections, and one from [`Self::load_with_config`] at its
     /// configured confidence.
@@ -1631,27 +1651,47 @@ impl YOLOModel {
         predict: impl FnOnce(&mut Self) -> Result<Vec<Results>>,
     ) -> Result<Vec<Results>> {
         use crate::tracker::{Tracker, TrackerConfig};
-        if self
-            .tracker
-            .as_ref()
-            .is_none_or(|(name, _)| name != tracker)
-        {
-            let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
-            self.tracker = Some((tracker.to_owned(), new));
-        }
         let conf = self.config.confidence_threshold;
-        if let Some(track_conf) = self.track_conf {
-            self.config.confidence_threshold = track_conf;
-        }
-        self.loose_iou = (self.tracker.as_ref()).and_then(|(_, t)| t.loose_iou(&self.metadata));
+        let asked = self.track_conf.unwrap_or(conf);
+        let tiled = self.config.tile.is_some();
+        let settings = match &self.tracker {
+            Some((name, t)) if name == tracker => t.detector_settings(asked, &self.metadata, tiled),
+            _ => {
+                let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
+                let settings = new.detector_settings(asked, &self.metadata, tiled);
+                self.tracker = Some((tracker.to_owned(), new));
+                settings
+            }
+        };
+        (
+            self.config.confidence_threshold,
+            self.loose_iou,
+            self.track_features,
+        ) = settings;
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
+        self.track_features = false;
         let mut results = results?;
         let loose = results.drain(1..).next();
         if let (Some((_, t)), Some(result)) = (&mut self.tracker, results.first_mut()) {
             t.update(result, loose.as_ref())?;
         }
         Ok(results)
+    }
+
+    /// Detect the way `tracker` asks for ([`crate::tracker::Tracker::detector_settings`]), for the
+    /// CLI, which runs the tracker beside `predict`.
+    #[cfg(feature = "track")]
+    pub(crate) fn configure_for_tracker(&mut self, tracker: &crate::tracker::Tracker) {
+        (
+            self.config.confidence_threshold,
+            self.loose_iou,
+            self.track_features,
+        ) = tracker.detector_settings(
+            self.config.confidence_threshold,
+            &self.metadata,
+            self.config.tile.is_some(),
+        );
     }
 
     /// Run inference on a `DynamicImage`.
@@ -2100,11 +2140,13 @@ impl YOLOModel {
         let inference_shape = (dst_h as u32, dst_w as u32);
         let Some(outputs) = &outputs else {
             // The graph run left every output in `graph_io`'s host copies.
-            let views: Vec<(&[f32], Vec<usize>)> = graph_mut(&mut self.graph_io)
+            let mut views: Vec<_> = graph_mut(&mut self.graph_io)
                 .into_iter()
                 .flat_map(|g| &g.outputs)
                 .map(|(_, d, s)| (d.as_slice(), s.clone()))
                 .collect();
+            let features = views.split_off(views.len().saturating_sub(self.metadata.embed));
+            let feature_view = features.into_iter().next().filter(|_| self.track_features);
             return Ok(Self::postprocess_batch_results(
                 &views,
                 &self.metadata,
@@ -2115,6 +2157,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
+                feature_view.as_ref(),
             ));
         };
         Self::postprocess_outputs(
@@ -2129,6 +2172,7 @@ impl YOLOModel {
             &speed,
             inference_shape,
             self.loose_iou,
+            self.track_features,
         )
     }
 
@@ -2330,8 +2374,10 @@ impl YOLOModel {
                 .iter()
                 .map(crate::openvino::view)
                 .collect::<Result<Vec<_>>>()?;
+            // IR outputs are unnamed: the last `embed` are the feature maps, finest first.
+            let (bufs, features) = bufs.split_at(bufs.len().saturating_sub(self.metadata.embed));
             return Ok(Self::postprocess_batch_results(
-                &bufs,
+                bufs,
                 &self.metadata,
                 &self.config,
                 &preprocessed_results,
@@ -2340,6 +2386,7 @@ impl YOLOModel {
                 &speed,
                 inference_shape,
                 self.loose_iou,
+                features.first().filter(|_| self.track_features),
             ));
         }
 
@@ -2384,6 +2431,7 @@ impl YOLOModel {
             &speed,
             inference_shape,
             self.loose_iou,
+            self.track_features,
         )
     }
 

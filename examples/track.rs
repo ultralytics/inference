@@ -7,7 +7,7 @@
 //!
 //! ```bash
 //! cargo run --example track --features track,video
-//! cargo run --example track --features track,video -- path/to/video.mp4 tracktrack.yaml
+//! cargo run --example track --features track,video -- path/to/video.mp4 ultralytics-tracker.yaml
 //! ```
 
 use ultralytics_inference::{Source, SourceIterator, YOLOModel};
@@ -18,7 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "https://github.com/ultralytics/assets/releases/download/v0.0.0/solutions_ci_demo.mp4"
             .into()
     });
-    let tracker = args.next().unwrap_or_else(|| "tracktrack.yaml".to_string());
+    let tracker = args
+        .next()
+        .unwrap_or_else(|| "ultralytics-tracker.yaml".to_string());
     let mut model = YOLOModel::load("yolo26n.onnx")?;
 
     // Tracks carry over from frame to frame, like `persist=True` in Ultralytics.

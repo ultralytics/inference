@@ -36,7 +36,7 @@ use wasm_bindgen::prelude::*;
 use ultralytics_inference::metadata::ModelMetadata;
 use ultralytics_inference::postprocessing::{
     filter_semantic_classes, postprocess_semantic_mask, postprocess_with_head,
-    postprocess_with_head_masks,
+    postprocess_with_head_masks, sample_features,
 };
 use ultralytics_inference::preprocessing::{
     PreprocessResult, calculate_rect_size, preprocess_for_task,
@@ -402,7 +402,7 @@ impl YoloModel {
     /// `conf` and `iou` are the confidence and NMS IoU thresholds (omit them for the
     /// Ultralytics defaults 0.25 / 0.5); `classes` optionally keeps only
     /// the given class ids (for semantic, other pixels become background).
-    /// `tracker` (`"tracktrack.yaml"`, `"botsort.yaml"`, ...) tracks the detections across
+    /// `tracker` (`"ultralytics-tracker.yaml"`, `"botsort.yaml"`, ...) tracks the detections across
     /// calls like Ultralytics `model.track(persist=True)`, starting anew when it changes.
     /// Returns a plain JS object whose shape mirrors the Ultralytics `Results` API.
     ///
@@ -944,11 +944,25 @@ fn load_tracker(
 fn decode_views(
     m: &ModelMetadata,
     tracker: Option<&mut Tracker>,
-    views: Vec<(&[f32], Vec<usize>)>,
+    mut views: Vec<(&[f32], Vec<usize>)>,
     config: &InferenceConfig,
     (pre, orig_img, speed, inference_shape): (&PreprocessResult, Array3<u8>, Speed, (u32, u32)),
 ) -> Result<(Results, Vec<u8>), JsError> {
-    let loose = (tracker.as_ref().and_then(|t| t.loose_iou(m)))
+    // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
+    let features = views.split_off(views.len().saturating_sub(m.embed));
+    let settings =
+        (tracker.as_ref()).map(|t| t.detector_settings(config.confidence_threshold, m, false));
+    let feature = features
+        .into_iter()
+        .next()
+        .filter(|_| settings.is_some_and(|s| s.2));
+    let recover = settings.map(|(conf, ..)| InferenceConfig {
+        confidence_threshold: conf,
+        ..config.clone()
+    });
+    let config = recover.as_ref().unwrap_or(config);
+    let loose = settings
+        .and_then(|s| s.1)
         .map(|iou| loose_results(views.clone(), m, pre, config, iou, inference_shape));
     let (tracking, mut masks, mut overlay) = (tracker.is_some(), Vec::new(), Vec::new());
     let mut results = postprocess_with_head_masks(
@@ -974,6 +988,9 @@ fn decode_views(
         },
     );
     results.colors = Arc::clone(&m.colors);
+    if let Some((data, shape)) = feature {
+        results.feats = sample_features(data, &shape, &results, pre);
+    }
     if let Some(t) = tracker {
         overlay = track(t, &mut results, loose.as_ref(), &masks)?;
     }

@@ -122,7 +122,7 @@ await video.play();
 
 async function frame() {
   const image = await createImageBitmap(video); // 绘制的正是被跟踪的那一帧
-  const results = await model.track(image, { tracker: "tracktrack.yaml" });
+  const results = await model.track(image, { tracker: "ultralytics-tracker.yaml" });
   console.log(results.boxes.map((box) => box.id));
   await annotate(canvas, image, results); // 标签显示为 "id:1 person 87%"
   image.close();
@@ -131,16 +131,17 @@ async function frame() {
 frame();
 ```
 
-- `tracker` 可选 `botsort.yaml`、`bytetrack.yaml`、`ocsort.yaml`、`deepocsort.yaml`、`fasttrack.yaml` 或
-  `tracktrack.yaml`（默认），均使用 Ultralytics 的默认设置。切换到其他跟踪器会开始新的轨迹。
+- `tracker` 可选 `botsort.yaml`、`bytetrack.yaml`、`ocsort.yaml`、`deepocsort.yaml`、`fasttrack.yaml`、
+  `tracktrack.yaml` 或 `ultralytics-tracker.yaml`（默认），均使用 Ultralytics 的默认设置。切换到其他跟踪器会开始新的轨迹。
 - 其他选项与 `predict()` 相同，但 `conf` 与 Ultralytics 一样默认为 `0.1`，使低置信度的框也能维持已有轨迹。新轨迹需要框的
-  置信度高于跟踪器的 `new_track_thresh`：`0.25`，`deepocsort.yaml` 为 `0.3`，`tracktrack.yaml` 为 `0.7`。
-- 只返回属于某条轨迹的框；与 Ultralytics 一样，没有可显示轨迹的帧会保留其框但不带 `id`。`obb` 同样带有 `id`，分割掩码和姿态关键点跟随保留的框。
+  置信度高于跟踪器的 `new_track_thresh`：`0.25`，`deepocsort.yaml` 为 `0.3`，`ultralytics-tracker.yaml` 为 `0.55`，`tracktrack.yaml` 为 `0.7`。
+- 只返回属于某条轨迹的框；与 Ultralytics 一样，没有可显示轨迹的帧会保留其框但不带 `id`（`ultralytics-tracker.yaml` 在轨迹确认前不返回框）。`obb` 同样带有 `id`，分割掩码和姿态关键点跟随保留的框。
 - `model.resetTracker()` 会清除所有轨迹。处理新视频前，以及在互不相关的图片之间请调用它：单张图片也可以跟踪，但单独使用时
-  只会把目标编号为 `1..N`。
+  只会把目标编号为 `1..N`（`ultralytics-tracker.yaml` 对单张图片不返回框，因为轨迹需要多帧才能确认）。
 - 语义分割、深度和分类模型没有可跟踪的目标，返回与 `predict()` 相同的结果。
-- `botsort.yaml` 和 `tracktrack.yaml`（默认）用稀疏光流估计相机运动，在 wasm 中每帧增加约 6 到 9 ms。
+- `botsort.yaml`、`tracktrack.yaml` 和 `ultralytics-tracker.yaml`（默认）用稀疏光流估计相机运动，在 wasm 中每帧增加约 6 到 9 ms。
   其他跟踪器增加不到 0.1 ms，因此实时摄像头最轻量的选择是 `bytetrack.yaml`。
+- 模型以 `embed=1` 导出（`ultralytics>=8.4.234`，`YOLO("yolo26n.pt").export(format="onnx", embed=1)`，支持 ONNX 或 LiteRT）时，`ultralytics-tracker.yaml` 还会按检测器外观匹配；否则仅按运动匹配。
 - ReID 外观匹配只在原生 crate 中运行，在 Ultralytics 中也默认关闭。自定义跟踪器 YAML 文件同样只支持原生 crate。
 
 ## ✨ 模型

@@ -38,7 +38,7 @@ use clap::{Args, Parser, Subcommand};
     --classes <CLASSES>    Filter by class IDs (e.g., "0", "0,1,2", "[0, 1]")
 
 Track Options (with the track feature, plus the predict options):
-    --tracker <TRACKER>    botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file [default: tracktrack.yaml]
+    --tracker <TRACKER>    ultralytics-tracker, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack or a YAML file [default: ultralytics-tracker.yaml]
 
 Examples:
     ultralytics-inference predict
@@ -58,7 +58,7 @@ Examples:
     ultralytics-inference predict --source image.jpg --device cuda:0
     ultralytics-inference predict --source image.jpg --classes 0
     ultralytics-inference predict --source image.jpg --line-width 4 --show-conf false
-    ultralytics-inference track --source video.mp4 --tracker tracktrack.yaml"#)]
+    ultralytics-inference track --source video.mp4 --tracker ultralytics-tracker.yaml"#)]
 pub struct Cli {
     #[command(subcommand)]
     /// Subcommand to execute.
@@ -206,9 +206,9 @@ pub struct TrackArgs {
     #[command(flatten)]
     pub predict: PredictArgs,
 
-    /// Tracker: botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack, or a YAML file
+    /// Tracker: ultralytics-tracker, botsort, bytetrack, ocsort, deepocsort, fasttrack, tracktrack, or a YAML file
     /// with the keys of the Ultralytics tracker configs
-    #[arg(long, default_value = "tracktrack.yaml")]
+    #[arg(long, default_value = "ultralytics-tracker.yaml")]
     pub tracker: String,
 }
 

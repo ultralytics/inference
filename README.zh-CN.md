@@ -53,7 +53,7 @@
 - 🏷️ **自动读取元数据**：自动读取 ONNX 模型中的类别名称、任务类型和输入尺寸。
 - ⬇️ **自动下载**：本地不存在时，自动下载支持的 YOLO26、YOLO11 和 YOLOv8 ONNX 模型（尺寸：n/s/m/l/x）。
 - 🖼️ **多输入源**：支持图片、目录、glob 模式、视频文件、摄像头和流。
-- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack 和 TrackTrack（默认），支持相机运动补偿和 ReID，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
+- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack、TrackTrack 和 Ultralytics Tracker（默认），支持相机运动补偿和 ReID，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
 - 🪶 **轻量运行时**：不需要 PyTorch、TensorFlow 或 Python 运行时。
 
 ## ✨ 模型
@@ -253,7 +253,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -273,7 +273,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -299,10 +299,22 @@ ultralytics-inference version
 ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 
 # 跟踪视频中的目标（`track` 和 `video` 特性）
-ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
+ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
-`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `tracktrack.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`（`ultralytics-tracker` 不会）。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+
+`ultralytics-tracker` 默认仅按运动匹配；模型以 `embed=1` 导出（`ultralytics>=8.4.234`）时，还会按检测器外观匹配，`embed=1` 会把最细的 Detect 特征图追加为最后一个输出。支持 ONNX 和 OpenVINO IR 模型：
+
+```bash
+yolo export model=yolo26n.pt format=onnx embed=1
+```
+
+```python
+from ultralytics import YOLO
+
+YOLO("yolo26n.pt").export(format="onnx", embed=1)  # 或 format="openvino"
+```
 
 `--help` 和 `--version` 也可作为标准别名使用。
 
@@ -335,7 +347,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tr
 | `--device`                |      | 设备字符串，例如 cpu、cuda:0、coreml、directml:0、xpu、npu、tensorrt:0、rocm:0、migraphx:0、xnnpack；每个设备需要启用对应 feature，请求的设备未编译或加载失败时会报错 | 自动（选择可用的最佳提供方；未启用任何加速 feature 时为 `cpu`） |
 | `--verbose [<BOOL>]`      |      | 显示详细输出                                                                                                                                                          | `true`                                                          |
 | `--classes`               |      | 按类别 ID 过滤，例如 `0`、`"0,1,2"` 或 `"[0, 1, 2]"`                                                                                                                  | 所有类别                                                        |
-| `--tracker`               |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                    | `tracktrack.yaml`                                               |
+| `--tracker`               |      | 仅 `track`：跟踪器名称或 YAML 文件                                                                                                                                    | `ultralytics-tracker.yaml`                                      |
 
 `[<BOOL>]` 表示该标志的值是可选的：单独传入（`--rect`）即为 `true`，也可显式使用 `--rect false` 或 `--rect=false` 关闭。
 
@@ -396,7 +408,7 @@ YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并�
 ```toml
 # crates.io 稳定版本
 [dependencies]
-ultralytics-inference = "0.0.68"
+ultralytics-inference = "0.0.69"
 ```
 
 ```toml
@@ -610,7 +622,7 @@ use ultralytics_inference::YOLOModel;
 
 let mut model = YOLOModel::load("yolo26n.onnx")?;
 for frame in ["frame1.jpg", "frame2.jpg"] {
-    let results = model.track(frame, "tracktrack.yaml")?; // 跟踪结果在多次调用之间保留
+    let results = model.track(frame, "ultralytics-tracker.yaml")?; // 跟踪结果在多次调用之间保留
     println!("{:?}", results[0].boxes.as_ref().and_then(|b| b.id()));
 }
 ```
@@ -659,6 +671,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
+│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker
 │   │   ├── config.rs       # TrackerType、TrackerConfig 和 YAML 配置
 │   │   ├── kalman_filter.rs # 卡尔曼滤波器
 │   │   ├── matching.rs     # 代价矩阵和 LAPJV 分配
@@ -725,7 +738,7 @@ cargo build --release --features "cuda,tensorrt"
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.68", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.69", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
@@ -798,13 +811,13 @@ const results = await model.predict("bus.jpg");
 console.log(results.boxes); // [{ x1, y1, x2, y2, conf, cls, name, color }, ...]
 
 // 跨摄像头或视频帧跟踪目标：每帧调用一次，id 会延续
-const tracked = await model.track(video, { tracker: "tracktrack.yaml" });
+const tracked = await model.track(video, { tracker: "ultralytics-tracker.yaml" });
 console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 
 通过 `{ device: "webgpu" | "cpu" }` 选择加速器（默认 `"auto"`），并读取
-`model.device` 查看实际使用的设备。`model.track()` 可在 ONNX 和 LiteRT 的检测、分割、姿态和 OBB 模型上运行全部六种
-跟踪器（默认 `tracktrack.yaml`），`model.resetTracker()` 用于开始新的视频；摄像头循环示例和全部选项详见
+`model.device` 查看实际使用的设备。`model.track()` 可在 ONNX 和 LiteRT 的检测、分割、姿态和 OBB 模型上运行全部七种
+跟踪器（默认 `ultralytics-tracker.yaml`），`model.resetTracker()` 用于开始新的视频；摄像头循环示例和全部选项详见
 [目标跟踪](web/README.zh-CN.md#目标跟踪)。
 
 后端会根据模型格式自动选择（优先使用扩展名，否则读取模型字节），因此切换后端只取决于

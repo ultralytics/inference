@@ -53,7 +53,7 @@ Request an Enterprise License for commercial use at [Ultralytics Licensing](http
 - 🏷️ **Auto Metadata** - Automatically reads class names, task type, and input size from ONNX models
 - ⬇️ **Auto Download** - Downloads supported YOLO26, YOLO11, and YOLOv8 ONNX models (sizes: n/s/m/l/x) when not found locally
 - 🖼️ **Multiple Sources** - Images, directories, glob patterns, video files, webcams, and streams
-- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack and TrackTrack (the default) with camera motion compensation and ReID, matching Ultralytics (`track` feature), also in the browser
+- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack, TrackTrack and Ultralytics Tracker (the default) with camera motion compensation and ReID, matching Ultralytics (`track` feature), also in the browser
 - 🪶 **Lean Runtime** - No PyTorch, TensorFlow, or Python runtime required
 
 ## ✨ Models
@@ -254,7 +254,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -274,7 +274,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.68 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.69 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -300,14 +300,27 @@ ultralytics-inference version
 ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 
 # Track objects in a video (`track` and `video` features)
-ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker tracktrack.yaml
+ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
 `track` takes every `predict` option plus `--tracker`, a tracker name (`botsort`, `bytetrack`, `ocsort`, `deepocsort`,
-`fasttrack`, `tracktrack`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
+`fasttrack`, `tracktrack`, `ultralytics-tracker`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
-`tracktrack.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
-`model: auto`. Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+`ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
+`model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+
+`ultralytics-tracker` matches by motion alone, and also by detector appearance when the model was exported with `embed=1`
+(`ultralytics>=8.4.234`), which appends the finest Detect feature map as the last output. ONNX and OpenVINO IR models are supported:
+
+```bash
+yolo export model=yolo26n.pt format=onnx embed=1
+```
+
+```python
+from ultralytics import YOLO
+
+YOLO("yolo26n.pt").export(format="onnx", embed=1)  # or format="openvino"
+```
 
 `--help` and `--version` are also supported as standard flag aliases.
 
@@ -340,7 +353,7 @@ configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/tr
 | `--device`                |       | Device string, e.g. cpu, cuda:0, coreml, directml:0, xpu, npu, tensorrt:0, rocm:0, migraphx:0, xnnpack; each needs its feature, and a requested device that is not built or fails to load is an error | auto (best available provider; `cpu` when no accelerator feature is enabled) |
 | `--verbose [<BOOL>]`      |       | Show verbose output                                                                                                                                                                                   | `true`                                                                       |
 | `--classes`               |       | Filter by class IDs, e.g. `0` or `"0,1,2"` or `"[0, 1, 2]"`                                                                                                                                           | all classes                                                                  |
-| `--tracker`               |       | `track` only: tracker name or YAML file                                                                                                                                                               | `tracktrack.yaml`                                                            |
+| `--tracker`               |       | `track` only: tracker name or YAML file                                                                                                                                                               | `ultralytics-tracker.yaml`                                                   |
 
 `[<BOOL>]` marks a flag whose value is optional: passing it bare (`--rect`) sets it to `true`, and an explicit `--rect false` or `--rect=false` turns it off.
 
@@ -401,7 +414,7 @@ Add to your `Cargo.toml` (choose one):
 ```toml
 # Stable release from crates.io
 [dependencies]
-ultralytics-inference = "0.0.68"
+ultralytics-inference = "0.0.69"
 ```
 
 ```toml
@@ -618,7 +631,7 @@ use ultralytics_inference::YOLOModel;
 
 let mut model = YOLOModel::load("yolo26n.onnx")?;
 for frame in ["frame1.jpg", "frame2.jpg"] {
-    let results = model.track(frame, "tracktrack.yaml")?; // tracks carry over between calls
+    let results = model.track(frame, "ultralytics-tracker.yaml")?; // tracks carry over between calls
     println!("{:?}", results[0].boxes.as_ref().and_then(|b| b.id()));
 }
 ```
@@ -669,6 +682,7 @@ inference/
 │   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
+│   │   ├── ultralytics_tracker.rs # Ultralytics Tracker
 │   │   ├── config.rs       # TrackerType, TrackerConfig and YAML configs
 │   │   ├── kalman_filter.rs # Kalman filter
 │   │   ├── matching.rs     # Cost matrices and LAPJV assignment
@@ -735,7 +749,7 @@ Each accelerator feature links a prebuilt ONNX Runtime containing that provider.
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.68", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.69", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
@@ -809,12 +823,12 @@ const results = await model.predict("bus.jpg");
 console.log(results.boxes); // [{ x1, y1, x2, y2, conf, cls, name, color }, ...]
 
 // Track objects across webcam or video frames: call once per frame, ids carry over
-const tracked = await model.track(video, { tracker: "tracktrack.yaml" });
+const tracked = await model.track(video, { tracker: "ultralytics-tracker.yaml" });
 console.log(tracked.boxes.map((box) => box.id)); // [1, 2, 3, ...]
 ```
 
 Pass `{ device: "webgpu" | "cpu" }` to pick the accelerator (`"auto"` is the default), and read `model.device` to see
-what actually ran. `model.track()` runs all six trackers (`tracktrack.yaml` by default) on ONNX and LiteRT detection,
+what actually ran. `model.track()` runs all seven trackers (`ultralytics-tracker.yaml` by default) on ONNX and LiteRT detection,
 segmentation, pose and OBB models, and `model.resetTracker()` starts a new video; see [Tracking](web/README.md#tracking)
 for a webcam loop and every option.
 

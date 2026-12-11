@@ -101,7 +101,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     }
 
     #[cfg(feature = "track")]
-    let mut tracker = tracker.map(|name| SourceTracker::load(&mut model, name));
+    let mut tracker = tracker.map(|name| SourceTracker::load(&model, name));
     #[cfg(not(feature = "track"))]
     let _ = tracker;
 
@@ -216,6 +216,11 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
 
     // Source is already initialized above
     let is_video = source.is_video();
+    #[cfg(feature = "track")]
+    if let Some(t) = &mut tracker {
+        t.tracker.set_still(!is_video);
+        model.configure_for_tracker(&t.tracker);
+    }
     #[cfg(not(feature = "video"))]
     if is_video {
         warn!(
@@ -318,7 +323,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                 {
                     #[cfg(feature = "track")]
                     let results = match &mut tracker {
-                        Some(t) => t.update(image_path, results),
+                        Some(t) => t.update(image_path, (meta.fps, meta.frame_idx), results),
                         None => results,
                     };
                     for result in results {
@@ -529,13 +534,15 @@ struct SourceTracker {
     tracker: crate::tracker::Tracker,
     /// The video or image the tracks belong to.
     source: Option<String>,
+    /// The index of the last frame tracked, to count the frames a webcam skipped.
+    frame_idx: usize,
 }
 
 #[cfg(feature = "track")]
 impl SourceTracker {
-    /// Load the tracker `name` for `model` and have `model` add the loose result it needs,
-    /// exiting when the task has no boxes or the tracker cannot be loaded.
-    fn load(model: &mut YOLOModel, name: &str) -> Self {
+    /// Load the tracker `name` for `model`, exiting when the task has no boxes or the tracker
+    /// cannot be loaded.
+    fn load(model: &YOLOModel, name: &str) -> Self {
         if !model.task().has_boxes() {
             error!(
                 "Task '{}' doesn't support tracking, valid tasks are detect, segment, pose, obb",
@@ -549,19 +556,29 @@ impl SourceTracker {
                 error!("{e}");
                 process::exit(1);
             });
-        model.loose_iou = tracker.loose_iou(model.metadata());
         Self {
             tracker,
             source: None,
+            frame_idx: 0,
         }
     }
 
     /// Track the results of a frame of `source`, followed by its loose result when there is one.
-    fn update(&mut self, source: &str, mut results: Vec<Results>) -> Vec<Results> {
-        if self.source.as_deref() != Some(source) {
+    fn update(
+        &mut self,
+        source: &str,
+        (fps, frame_idx): (Option<f32>, usize),
+        mut results: Vec<Results>,
+    ) -> Vec<Results> {
+        if self.source.as_deref() == Some(source) {
+            self.tracker
+                .set_gap(frame_idx.saturating_sub(self.frame_idx));
+        } else {
             self.tracker.reset();
+            self.tracker.set_fps(fps.unwrap_or(0.0));
             self.source = Some(source.to_owned());
         }
+        self.frame_idx = frame_idx;
         let loose = results.drain(1..).next();
         if let Some(result) = results.first_mut()
             && let Err(e) = self.tracker.update(result, loose.as_ref())

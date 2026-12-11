@@ -32,6 +32,83 @@ use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
 type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
 
+/// Where the four sample points of a box lie along its edges, top-left to bottom-right.
+const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+
+/// The detector features of every box of `results`, or `None` when it has no boxes.
+///
+/// `fmap` is the finest feature map of shape `[1, C, H, W]` that an `embed=1` output holds. The
+/// four points of a box are sampled bilinearly through the letterbox of `pre`, normalized per
+/// point and pooled to 256 values when `4 * C` allows. A rotated box takes its points inside its
+/// corners.
+#[must_use]
+#[allow(clippy::cast_precision_loss, clippy::suboptimal_flops)]
+pub fn sample_features(
+    fmap: &[f32],
+    shape: &[usize],
+    results: &Results,
+    pre: &PreprocessResult,
+) -> Option<Array2<f32>> {
+    let &[_, c, fh, fw] = shape else { return None };
+    let points: Vec<[[f32; 2]; 4]> = match (&results.boxes, &results.obb) {
+        (Some(b), _) => (b.xyxy().rows().into_iter())
+            .map(|r| {
+                QUARTERS.map(|(qx, qy)| [r[0] + (r[2] - r[0]) * qx, r[1] + (r[3] - r[1]) * qy])
+            })
+            .collect(),
+        (None, Some(o)) => {
+            let k = o.xyxyxyxy();
+            (0..o.len())
+                .map(|i| {
+                    QUARTERS.map(|(qx, qy)| {
+                        [0, 1].map(|a| {
+                            let p = |j: usize| k[[i, j, a]];
+                            p(0) + (p(1) - p(0)) * qx + (p(3) - p(0)) * qy
+                        })
+                    })
+                })
+                .collect()
+        }
+        (None, None) => return None,
+    };
+    let (ih, iw) = results.inference_shape;
+    let ((sy, sx), (top, left)) = (pre.scale, pre.padding);
+    let dim = if (4 * c).is_multiple_of(256) {
+        256
+    } else {
+        4 * c
+    };
+    let mut out = Array2::zeros((points.len(), dim));
+    let mut feat = vec![0.0_f32; 4 * c];
+    for (mut row, quad) in out.rows_mut().into_iter().zip(&points) {
+        for (k, &[x, y]) in quad.iter().enumerate() {
+            // Cell centers sit half a cell in, and the border cells hold the edge.
+            let fx = ((x * sx + left) * fw as f32 / iw as f32 - 0.5).clamp(0.0, (fw - 1) as f32);
+            let fy = ((y * sy + top) * fh as f32 / ih as f32 - 0.5).clamp(0.0, (fh - 1) as f32);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (x1, y1) = ((x0 + 1).min(fw - 1), (y0 + 1).min(fh - 1));
+            let (wx, wy) = (fx - x0 as f32, fy - y0 as f32);
+            for ch in 0..c {
+                let m = &fmap[ch * fh * fw..(ch + 1) * fh * fw];
+                let top = m[y0 * fw + x0] * (1.0 - wx) + m[y0 * fw + x1] * wx;
+                let bottom = m[y1 * fw + x0] * (1.0 - wx) + m[y1 * fw + x1] * wx;
+                feat[k * c + ch] = top * (1.0 - wy) + bottom * wy;
+            }
+            let part = &mut feat[k * c..(k + 1) * c];
+            let norm = part.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+            for v in part {
+                *v /= norm;
+            }
+        }
+        let norm = feat.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+        let group = feat.len() / dim;
+        for (o, g) in row.iter_mut().zip(feat.chunks(group)) {
+            *o = g.iter().sum::<f32>() / group as f32 / norm;
+        }
+    }
+    Some(out)
+}
+
 /// Post-process raw model output into [`Results`] for `task`, selecting the RT-DETR decode
 /// when `rtdetr` is set.
 ///
@@ -2724,6 +2801,41 @@ mod tests {
             scale: (1.0, 1.0),
             padding: (0.0, 0.0),
             stretched: false,
+        }
+    }
+
+    #[test]
+    fn test_sample_features_reads_the_letterboxed_map_under_each_box() {
+        // A 16-channel map of 8x8 cells over a 64x64 input with a 16 pixel pad on each side of a
+        // 32 wide, 64 high image scaled by 1: channel 0 fills the left half and channel 1 the right half.
+        let (c, h, w) = (16, 8, 8);
+        let mut fmap = vec![0.0_f32; c * h * w];
+        for y in 0..h {
+            for x in 0..w {
+                fmap[(usize::from(x >= 4)) * h * w + y * w + x] = 1.0;
+            }
+        }
+        let mut results = results_for(1, (64, 32), (64, 64));
+        let boxes = [
+            [0.0, 0.0, 16.0, 64.0, 0.9, 0.0],
+            [16.0, 0.0, 32.0, 64.0, 0.9, 0.0],
+        ];
+        results.boxes = Some(Boxes::new(
+            Array2::from_shape_vec((2, 6), boxes.concat()).unwrap(),
+            (64, 32),
+        ));
+        let mut pre = unit_preprocess((64, 32));
+        pre.padding = (0.0, 16.0);
+        let f = sample_features(&fmap, &[1, c, h, w], &results, &pre).unwrap();
+        assert_eq!(f.dim(), (2, 64));
+        // Boxes 0 and 1 sit at input x 16..32 and 32..48: the left and right halves.
+        for (row, hot) in [(0, 0), (1, 1)] {
+            for k in 0..4 {
+                for ch in 0..c {
+                    let want = if ch == hot { 0.5 } else { 0.0 };
+                    assert!((f[[row, k * c + ch]] - want).abs() < 1e-6, "{row} {k} {ch}");
+                }
+            }
         }
     }
 
