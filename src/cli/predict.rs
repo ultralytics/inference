@@ -323,9 +323,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                 {
                     #[cfg(feature = "track")]
                     let results = match &mut tracker {
-                        Some(t) => {
-                            t.update(image_path, (meta.fps, !is_video, meta.frame_idx), results)
-                        }
+                        Some(t) => t.update(image_path, (meta.fps, meta.frame_idx), results),
                         None => results,
                     };
                     for result in results {
@@ -571,7 +569,7 @@ impl SourceTracker {
     fn update(
         &mut self,
         source: &str,
-        (fps, still, frame_idx): (Option<f32>, bool, usize),
+        (fps, frame_idx): (Option<f32>, usize),
         mut results: Vec<Results>,
     ) -> Vec<Results> {
         if self.source.as_deref() == Some(source) {
@@ -580,7 +578,6 @@ impl SourceTracker {
         } else {
             self.tracker.reset();
             self.tracker.set_fps(fps.unwrap_or(0.0));
-            self.tracker.set_still(still);
             self.source = Some(source.to_owned());
         }
         self.frame_idx = frame_idx;
