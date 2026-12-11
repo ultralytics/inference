@@ -151,6 +151,8 @@ frame();
 - `botsort.yaml`, `tracktrack.yaml` and `ultralytics-tracker.yaml` estimate camera motion with sparse optical flow, which adds about 6
   to 9 ms per frame in wasm. The other trackers add under 0.1 ms, so `bytetrack.yaml` is the lightest choice for a live
   webcam.
+- `ultralytics-tracker.yaml` also matches by detector appearance when the ONNX model was exported with `embed=1`
+  (`ultralytics>=8.4.234`, `YOLO("yolo26n.pt").export(format="onnx", embed=1)`); without it, it matches by motion alone.
 - ReID appearance matching runs only in the native crate, and is off by default in Ultralytics too. Custom tracker YAML
   files are native only as well.
 

@@ -36,7 +36,7 @@ use wasm_bindgen::prelude::*;
 use ultralytics_inference::metadata::ModelMetadata;
 use ultralytics_inference::postprocessing::{
     filter_semantic_classes, postprocess_semantic_mask, postprocess_with_head,
-    postprocess_with_head_masks,
+    postprocess_with_head_masks, sample_features,
 };
 use ultralytics_inference::preprocessing::{
     PreprocessResult, calculate_rect_size, preprocess_for_task,
@@ -944,10 +944,14 @@ fn load_tracker(
 fn decode_views(
     m: &ModelMetadata,
     tracker: Option<&mut Tracker>,
-    views: Vec<(&[f32], Vec<usize>)>,
+    mut views: Vec<(&[f32], Vec<usize>)>,
     config: &InferenceConfig,
     (pre, orig_img, speed, inference_shape): (&PreprocessResult, Array3<u8>, Speed, (u32, u32)),
 ) -> Result<(Results, Vec<u8>), JsError> {
+    // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
+    let features = views.split_off(views.len().saturating_sub(m.embed));
+    let feature = (features.into_iter().next())
+        .filter(|_| tracker.as_ref().is_some_and(|t| t.uses_features()));
     let recover = (tracker.as_ref())
         .filter(|_| m.task == Task::Detect)
         .map(|t| InferenceConfig {
@@ -981,6 +985,9 @@ fn decode_views(
         },
     );
     results.colors = Arc::clone(&m.colors);
+    if let Some((data, shape)) = feature {
+        results.feats = sample_features(data, &shape, &results, pre);
+    }
     if let Some(t) = tracker {
         overlay = track(t, &mut results, loose.as_ref(), &masks)?;
     }
