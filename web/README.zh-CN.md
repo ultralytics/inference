@@ -141,6 +141,7 @@ frame();
 - 语义分割、深度和分类模型没有可跟踪的目标，返回与 `predict()` 相同的结果。
 - `botsort.yaml`、`tracktrack.yaml` 和 `ultralytics-tracker.yaml`（默认）用稀疏光流估计相机运动，在 wasm 中每帧增加约 6 到 9 ms。
   其他跟踪器增加不到 0.1 ms，因此实时摄像头最轻量的选择是 `bytetrack.yaml`。
+- 模型以 `embed=1` 导出（`ultralytics>=8.4.234`，`YOLO("yolo26n.pt").export(format="onnx", embed=1)`，支持 ONNX 或 LiteRT）时，`ultralytics-tracker.yaml` 还会按检测器外观匹配；否则仅按运动匹配。
 - ReID 外观匹配只在原生 crate 中运行，在 Ultralytics 中也默认关闭。自定义跟踪器 YAML 文件同样只支持原生 crate。
 
 ## ✨ 模型
