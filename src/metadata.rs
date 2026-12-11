@@ -117,6 +117,7 @@ impl ModelMetadata {
                     "half" => {
                         half = Some(Self::parse_bool(value));
                     }
+                    // The block style `args:` of an OpenVINO `metadata.yaml` has one line per key.
                     "embed" => metadata.embed = value.parse().unwrap_or(0),
                     "end2end" => metadata.end2end = Self::parse_bool(value),
                     "scale_fill" => metadata.scale_fill_key = Self::parse_bool(value),

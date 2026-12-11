@@ -398,24 +398,32 @@ impl Tracker {
         self.still = still;
     }
 
-    /// The confidence to detect with when asked for `conf`: `Ultralytics Tracker` lowers it to
-    /// the faint detections it recovers tracks from on video, as Ultralytics does.
+    /// What a model with `metadata` is asked to do for this tracker: the confidence to detect with
+    /// for `conf`, the NMS `IoU` of [`Tracker::loose_iou`] and whether to sample the finest `embed`
+    /// feature map into [`Results::feats`]. `Ultralytics Tracker` matches those features when the
+    /// model has them, and then also takes the faint detections it recovers tracks from on video,
+    /// as Ultralytics does. Tiled inference merges its results without features.
     #[must_use]
-    pub fn detector_conf(&self, conf: f32) -> f32 {
-        let low = self.config.track_low_thresh;
-        if self.config.tracker_type == TrackerType::UltralyticsTracker && !self.still && conf <= low
-        {
+    pub fn detector_settings(
+        &self,
+        conf: f32,
+        metadata: &ModelMetadata,
+        tiled: bool,
+    ) -> (f32, Option<f32>, bool) {
+        let features = self.config.tracker_type == TrackerType::UltralyticsTracker
+            && self.config.with_reid
+            && metadata.embed > 0
+            && !tiled;
+        let faint = features
+            && metadata.task == Task::Detect
+            && !self.still
+            && conf <= self.config.track_low_thresh;
+        let conf = if faint {
             conf.min(ultralytics_tracker::RECOVERY_FLOOR)
         } else {
             conf
-        }
-    }
-
-    /// Whether the tracker matches the detector features of [`Results::feats`], which
-    /// [`YOLOModel`] then samples.
-    #[must_use]
-    pub fn uses_features(&self) -> bool {
-        self.config.tracker_type == TrackerType::UltralyticsTracker && self.config.with_reid
+        };
+        (conf, self.loose_iou(metadata), features)
     }
 
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
@@ -713,12 +721,24 @@ mod tests {
     }
 
     #[test]
-    fn test_ultralytics_tracker_detects_fainter_boxes_on_video_only() {
+    fn test_ultralytics_tracker_detects_fainter_boxes_on_video_with_features_only() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        assert!((tracker.detector_conf(0.1) - 0.065).abs() < 1e-6);
-        assert!((tracker.detector_conf(0.25) - 0.25).abs() < 1e-6);
+        tracker.config.with_reid = true;
+        let mut metadata = ModelMetadata {
+            embed: 1,
+            ..ModelMetadata::default()
+        };
+        metadata.task = Task::Detect;
+        let conf = |t: &Tracker, c, m: &ModelMetadata| t.detector_settings(c, m, false);
+        assert!((conf(&tracker, 0.1, &metadata).0 - 0.065).abs() < 1e-6);
+        assert!((conf(&tracker, 0.25, &metadata).0 - 0.25).abs() < 1e-6);
+        assert!(conf(&tracker, 0.1, &metadata).2);
+        assert!((tracker.detector_settings(0.1, &metadata, true).0 - 0.1).abs() < 1e-6);
+        metadata.embed = 0;
+        assert!((conf(&tracker, 0.1, &metadata).0 - 0.1).abs() < 1e-6);
+        metadata.embed = 1;
         tracker.set_still(true);
-        assert!((tracker.detector_conf(0.1) - 0.1).abs() < 1e-6);
+        assert!((conf(&tracker, 0.1, &metadata).0 - 0.1).abs() < 1e-6);
     }
 
     #[test]

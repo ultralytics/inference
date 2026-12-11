@@ -950,16 +950,21 @@ fn decode_views(
 ) -> Result<(Results, Vec<u8>), JsError> {
     // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
     let features = views.split_off(views.len().saturating_sub(m.embed));
-    let feature = (features.into_iter().next())
-        .filter(|_| tracker.as_ref().is_some_and(|t| t.uses_features()));
-    let recover = (tracker.as_ref())
+    let settings =
+        (tracker.as_ref()).map(|t| t.detector_settings(config.confidence_threshold, m, false));
+    let feature = features
+        .into_iter()
+        .next()
+        .filter(|_| settings.is_some_and(|s| s.2));
+    let recover = settings
         .filter(|_| m.task == Task::Detect)
-        .map(|t| InferenceConfig {
-            confidence_threshold: t.detector_conf(config.confidence_threshold),
+        .map(|(conf, ..)| InferenceConfig {
+            confidence_threshold: conf,
             ..config.clone()
         });
     let config = recover.as_ref().unwrap_or(config);
-    let loose = (tracker.as_ref().and_then(|t| t.loose_iou(m)))
+    let loose = settings
+        .and_then(|s| s.1)
         .map(|iou| loose_results(views.clone(), m, pre, config, iou, inference_shape));
     let (tracking, mut masks, mut overlay) = (tracker.is_some(), Vec::new(), Vec::new());
     let mut results = postprocess_with_head_masks(

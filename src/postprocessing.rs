@@ -2806,8 +2806,8 @@ mod tests {
 
     #[test]
     fn test_sample_features_reads_the_letterboxed_map_under_each_box() {
-        // A 16-channel map of 8x8 cells over a 64x64 input with a 32 pixel pad on the left of a
-        // 32x64 image scaled by 1: channel 0 fills the left half and channel 1 the right half.
+        // A 16-channel map of 8x8 cells over a 64x64 input with a 16 pixel pad on each side of a
+        // 32 wide, 64 high image scaled by 1: channel 0 fills the left half and channel 1 the right half.
         let (c, h, w) = (16, 8, 8);
         let mut fmap = vec![0.0_f32; c * h * w];
         for y in 0..h {

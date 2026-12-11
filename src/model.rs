@@ -209,7 +209,7 @@ pub struct YOLOModel {
     /// result follows the image's own one ([`crate::tracker::Tracker::loose_iou`]).
     pub(crate) loose_iou: Option<f32>,
     /// While a tracker matches detector features, whether the finest `embed` output is sampled for each
-    /// result ([`crate::tracker::Tracker::uses_features`]).
+    /// result ([`crate::tracker::Tracker::detector_settings`]).
     pub(crate) track_features: bool,
 }
 
@@ -1662,16 +1662,19 @@ impl YOLOModel {
         if let Some(track_conf) = self.track_conf {
             self.config.confidence_threshold = track_conf;
         }
-        // Ultralytics Tracker also takes the faint detections it recovers tracks from, on detection.
-        if let Some(conf) = (self.tracker.as_ref())
-            .filter(|_| self.task() == Task::Detect)
-            .map(|(_, t)| t.detector_conf(self.config.confidence_threshold))
-        {
-            self.config.confidence_threshold = conf;
+        if let Some(settings) = (self.tracker.as_ref()).map(|(_, t)| {
+            t.detector_settings(
+                self.config.confidence_threshold,
+                &self.metadata,
+                self.config.tile.is_some(),
+            )
+        }) {
+            (
+                self.config.confidence_threshold,
+                self.loose_iou,
+                self.track_features,
+            ) = settings;
         }
-        self.loose_iou = (self.tracker.as_ref()).and_then(|(_, t)| t.loose_iou(&self.metadata));
-        self.track_features = (self.tracker.as_ref()).is_some_and(|(_, t)| t.uses_features())
-            && self.config.tile.is_none();
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
         self.track_features = false;
@@ -1683,14 +1686,19 @@ impl YOLOModel {
         Ok(results)
     }
 
-    /// Detect at the confidence `tracker` asks for ([`crate::tracker::Tracker::detector_conf`]), for
-    /// the CLI, which runs the tracker beside `predict`.
+    /// Detect the way `tracker` asks for ([`crate::tracker::Tracker::detector_settings`]), for the
+    /// CLI, which runs the tracker beside `predict`.
     #[cfg(feature = "track")]
-    pub(crate) fn track_conf_for(&mut self, tracker: &crate::tracker::Tracker) {
-        if self.task() == Task::Detect {
-            self.config.confidence_threshold =
-                tracker.detector_conf(self.config.confidence_threshold);
-        }
+    pub(crate) fn configure_for_tracker(&mut self, tracker: &crate::tracker::Tracker) {
+        (
+            self.config.confidence_threshold,
+            self.loose_iou,
+            self.track_features,
+        ) = tracker.detector_settings(
+            self.config.confidence_threshold,
+            &self.metadata,
+            self.config.tile.is_some(),
+        );
     }
 
     /// Run inference on a `DynamicImage`.

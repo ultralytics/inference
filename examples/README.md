@@ -56,9 +56,9 @@ cargo run --example tile -- path/to/large_image.jpg
 # Annotate and save to runs/predict/annotated_*.jpg
 cargo run --example annotate --features annotate
 
-# Track objects in the sample video with the default tracktrack.yaml, or your own video with a tracker name or YAML file
+# Track objects in the sample video with the default ultralytics-tracker.yaml, or your own video with a tracker name or YAML file
 cargo run --example track --features track,video
-cargo run --example track --features track,video -- path/to/video.mp4 tracktrack.yaml
+cargo run --example track --features track,video -- path/to/video.mp4 ultralytics-tracker.yaml
 
 # Annotate frames from a video and write them to an MP4 file (defaults to output.mp4)
 cargo run --example video --features annotate,video

@@ -101,7 +101,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     }
 
     #[cfg(feature = "track")]
-    let mut tracker = tracker.map(|name| SourceTracker::load(&mut model, name));
+    let mut tracker = tracker.map(|name| SourceTracker::load(&model, name));
     #[cfg(not(feature = "track"))]
     let _ = tracker;
 
@@ -219,7 +219,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     #[cfg(feature = "track")]
     if let Some(t) = &mut tracker {
         t.tracker.set_still(!is_video);
-        model.track_conf_for(&t.tracker);
+        model.configure_for_tracker(&t.tracker);
     }
     #[cfg(not(feature = "video"))]
     if is_video {
@@ -540,9 +540,9 @@ struct SourceTracker {
 
 #[cfg(feature = "track")]
 impl SourceTracker {
-    /// Load the tracker `name` for `model` and have `model` add the loose result it needs,
-    /// exiting when the task has no boxes or the tracker cannot be loaded.
-    fn load(model: &mut YOLOModel, name: &str) -> Self {
+    /// Load the tracker `name` for `model`, exiting when the task has no boxes or the tracker
+    /// cannot be loaded.
+    fn load(model: &YOLOModel, name: &str) -> Self {
         if !model.task().has_boxes() {
             error!(
                 "Task '{}' doesn't support tracking, valid tasks are detect, segment, pose, obb",
@@ -556,8 +556,6 @@ impl SourceTracker {
                 error!("{e}");
                 process::exit(1);
             });
-        model.loose_iou = tracker.loose_iou(model.metadata());
-        model.track_features = tracker.uses_features();
         Self {
             tracker,
             source: None,
