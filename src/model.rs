@@ -2373,13 +2373,8 @@ impl YOLOModel {
                 .iter()
                 .map(crate::openvino::view)
                 .collect::<Result<Vec<_>>>()?;
-            // IR outputs are unnamed: the feature maps follow the head outputs, finest first.
-            let heads = if self.metadata.task == Task::Segment {
-                2
-            } else {
-                1
-            };
-            let (bufs, features) = bufs.split_at(heads.min(bufs.len()));
+            // IR outputs are unnamed: the last `embed` are the feature maps, finest first.
+            let (bufs, features) = bufs.split_at(bufs.len().saturating_sub(self.metadata.embed));
             return Ok(Self::postprocess_batch_results(
                 bufs,
                 &self.metadata,
