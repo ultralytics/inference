@@ -456,7 +456,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           uv venv ov
-          uv pip install --python ov ultralytics openvino --extra-index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python ov ultralytics openvino --torch-backend cpu
           ov/bin/yolo export model=yolo26n.pt format=openvino
           ov/bin/yolo export model=yolo26n-depth.pt format=openvino dynamic=True
           libs=$(ov/bin/python -c "import openvino, os; print(os.path.dirname(openvino.__file__))")/libs
