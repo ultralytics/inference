@@ -1651,28 +1651,23 @@ impl YOLOModel {
         predict: impl FnOnce(&mut Self) -> Result<Vec<Results>>,
     ) -> Result<Vec<Results>> {
         use crate::tracker::{Tracker, TrackerConfig};
-        if self
-            .tracker
-            .as_ref()
-            .is_none_or(|(name, _)| name != tracker)
-        {
-            let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
-            self.tracker = Some((tracker.to_owned(), new));
-        }
         let conf = self.config.confidence_threshold;
-        if let Some(track_conf) = self.track_conf {
-            self.config.confidence_threshold = track_conf;
-        }
-        let (_, t) = self.tracker.as_ref().expect("the tracker was just loaded");
+        let asked = self.track_conf.unwrap_or(conf);
+        let tiled = self.config.tile.is_some();
+        let settings = match &self.tracker {
+            Some((name, t)) if name == tracker => t.detector_settings(asked, &self.metadata, tiled),
+            _ => {
+                let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
+                let settings = new.detector_settings(asked, &self.metadata, tiled);
+                self.tracker = Some((tracker.to_owned(), new));
+                settings
+            }
+        };
         (
             self.config.confidence_threshold,
             self.loose_iou,
             self.track_features,
-        ) = t.detector_settings(
-            self.config.confidence_threshold,
-            &self.metadata,
-            self.config.tile.is_some(),
-        );
+        ) = settings;
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
         self.track_features = false;

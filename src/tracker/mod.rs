@@ -278,6 +278,9 @@ struct Shown {
 fn show(result: &mut Results, shown: &[Shown]) -> Vec<usize> {
     let idx: Vec<usize> = shown.iter().map(|s| s.idx).collect();
     keep_rows(result, &idx);
+    if idx.is_empty() {
+        return idx;
+    }
     let (h, w) = (result.orig_shape.0 as f32, result.orig_shape.1 as f32);
     if let Some(b) = &mut result.boxes {
         let rows = shown.iter().flat_map(|s| {
@@ -373,10 +376,9 @@ impl Tracker {
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
-        let reid = self.reid.take();
-        let (dt, still) = (self.frame_dt, self.still);
+        let (reid, still) = (self.reid.take(), self.still);
         *self = Self::with_reid(self.config.clone(), reid);
-        (self.frame_dt, self.still) = (dt, still);
+        self.still = still;
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
@@ -437,7 +439,8 @@ impl Tracker {
 
     /// Track the detections of the next frame.
     ///
-    /// Keeps the shown tracks of `result` in track order, with their Kalman filter boxes
+    /// Keeps the shown tracks of `result` (`Ultralytics Tracker` in detection order, the others in
+    /// track order), with their Kalman filter boxes
     /// clipped to the image and their track ids. New tracks show once confirmed. A frame with no
     /// track to show keeps its detections without ids, as in Ultralytics (`Ultralytics Tracker`
     /// only for still images, see [`Tracker::set_still`]), and results of semantic segmentation,
@@ -723,12 +726,10 @@ mod tests {
     #[test]
     fn test_ultralytics_tracker_detects_fainter_boxes_on_video_with_features_only() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        tracker.config.with_reid = true;
         let mut metadata = ModelMetadata {
             embed: 1,
             ..ModelMetadata::default()
         };
-        metadata.task = Task::Detect;
         let conf = |t: &Tracker, c, m: &ModelMetadata| t.detector_settings(c, m, false);
         assert!((conf(&tracker, 0.1, &metadata).0 - 0.065).abs() < 1e-6);
         assert!((conf(&tracker, 0.25, &metadata).0 - 0.25).abs() < 1e-6);
@@ -748,8 +749,6 @@ mod tests {
         slow.set_fps(15.0);
         fast.set_fps(60.0);
         assert!(slow.frame_dt > fast.frame_dt * 3.9);
-        fast.reset();
-        assert!((fast.frame_dt - 1.0 / 60.0).abs() < 1e-12);
         for bad in [0.0, f32::INFINITY, f32::NAN, 1000.0] {
             fast.set_fps(bad);
             assert!((fast.frame_dt - 1.0 / 30.0).abs() < 1e-12, "{bad}");
@@ -778,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tracker_reset_forgets_tracks_but_keeps_the_source_settings() {
+    fn test_tracker_reset_forgets_tracks_but_keeps_the_still_flag() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         tracker.set_fps(60.0);
         tracker.set_still(true);
@@ -790,7 +789,6 @@ mod tests {
         tracker.reset();
         assert!(tracker.ultralytics.is_empty());
         assert_eq!(tracker.frame_id, 0);
-        assert!((tracker.frame_dt - 1.0 / 60.0).abs() < 1e-12);
         assert!(tracker.still);
     }
 
@@ -805,5 +803,17 @@ mod tests {
         let mut r = frame(&[[11.0, 10.0, 61.0, 90.0, 0.9, 0.0]]);
         tracker.update(&mut r, None).unwrap();
         assert_eq!(r.boxes.unwrap().id().unwrap().to_vec(), vec![1.0]);
+    }
+
+    #[test]
+    fn test_tracker_keeps_boxes_without_ids_on_a_frame_with_no_track_to_show() {
+        let mut tracker = Tracker::without_reid(TrackerType::ByteTrack.into());
+        let mut first = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
+        tracker.update(&mut first, None).unwrap();
+        let mut second = frame(&[[400.0, 300.0, 460.0, 380.0, 0.9, 0.0]]);
+        tracker.update(&mut second, None).unwrap();
+        let boxes = second.boxes.unwrap();
+        assert_eq!((boxes.data.nrows(), boxes.data.ncols()), (0, 6));
+        assert!(boxes.id().is_none());
     }
 }

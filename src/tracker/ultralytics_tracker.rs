@@ -263,7 +263,7 @@ struct Det {
 }
 
 /// The tracker state of one video.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct UltralyticsTracker {
     tracks: Vec<Ut>,
     next_id: u64,
@@ -278,11 +278,13 @@ impl UltralyticsTracker {
         self.tracks.is_empty()
     }
 
-    pub(super) fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
+            tracks: Vec::new(),
             next_id: 1,
+            time: 0.0,
             confidence_scale: 1.0,
-            ..Self::default()
+            scene: None,
         }
     }
 

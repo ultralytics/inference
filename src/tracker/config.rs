@@ -118,7 +118,8 @@ pub struct TrackerConfig {
     pub fuse_score: bool,
     /// Camera motion compensation (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`, `Ultralytics Tracker`).
     pub gmc_method: GmcMethod,
-    /// Match by appearance too (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack`).
+    /// Match by appearance too (`BoT-SORT`, `Deep OC-SORT`, `TrackTrack` with a `ReID` model;
+    /// `Ultralytics Tracker` with the detector features of a model exported with `embed=1`).
     pub with_reid: bool,
     /// `ReID` ONNX model, downloaded when it is a known Ultralytics model. `auto` takes
     /// `yolo26n-reid.onnx`, since an ONNX detector has no features to reuse.
