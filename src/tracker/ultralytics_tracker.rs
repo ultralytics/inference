@@ -286,11 +286,6 @@ impl UltralyticsTracker {
         }
     }
 
-    /// Whether `t` is kept at `time`.
-    fn keep(t: &Ut, time: f64, max_age: f64) -> bool {
-        time - t.last <= max_age && (t.hits >= 3 || t.missed == 0)
-    }
-
     /// Estimate which detection edges are visible from the image border and overlapping boxes
     /// of the same class in front.
     fn visibility(dets: &mut [Det], shape: (usize, usize)) {
@@ -958,7 +953,8 @@ impl UltralyticsTracker {
             })
             .collect();
         let time = self.time;
-        self.tracks.retain(|t| Self::keep(t, time, max_age));
+        self.tracks
+            .retain(|t| time - t.last <= max_age && (t.hits >= 3 || t.missed == 0));
         let count = self.tracks.len();
         let mut matched = vec![-1_i64; dets.len()];
         if count > 0 {
@@ -968,7 +964,7 @@ impl UltralyticsTracker {
             }
             if !dets.is_empty() {
                 Self::visibility(&mut dets, shape);
-                if feats.is_some_and(|(f, axis_aligned)| axis_aligned && f.ncols() % 4 == 0) {
+                if feats.is_some_and(|(_, axis_aligned)| axis_aligned) {
                     for d in &mut dets {
                         let ([l0, l1], [h0, h1]) = (d.low, d.high);
                         d.quad = Some([l0 * l1, h0 * l1, l0 * h1, h0 * h1]);
@@ -1088,7 +1084,7 @@ impl UltralyticsTracker {
 mod tests {
     use super::*;
 
-    const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    use crate::tracker::gmc::IDENTITY;
 
     fn step(t: &mut UltralyticsTracker, boxes: &[[f32; 4]], conf: &[f32]) -> Vec<Hit> {
         let label = vec![0.0; boxes.len()];

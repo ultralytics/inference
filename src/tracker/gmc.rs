@@ -13,7 +13,7 @@ use super::{Mat8, Track, Warp};
 #[allow(clippy::wildcard_imports)]
 use crate::parallel::*;
 
-const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+pub(super) const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 /// Most corners tracked, and the quality of the weakest relative to the strongest.
 const MAX_CORNERS: usize = 400;
 const QUALITY: f32 = 0.01;

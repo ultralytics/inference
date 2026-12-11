@@ -468,7 +468,6 @@ impl Tracker {
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
         if kind == TrackerType::UltralyticsTracker {
-            let feats = feats.filter(|f| f.nrows() == n);
             return Ok(self.step_ultralytics(result, &rows, warp, feats.as_ref()));
         }
 
@@ -568,7 +567,7 @@ impl Tracker {
             f64::from(c.new_track_thresh),
             f64::from(c.max_age),
         );
-        let warp = warp.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let warp = warp.unwrap_or(gmc::IDENTITY);
         let gap = std::mem::replace(&mut self.gap, 1.0);
         let hits = self.ultralytics.update(
             (&boxes, &conf, &cls),
