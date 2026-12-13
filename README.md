@@ -696,8 +696,12 @@ inference/
 │   ├── basic.rs            # Load a model, run inference, print detections
 │   ├── config.rs           # Set confidence, IoU, image size, and device
 │   ├── tasks.rs            # Summary for every task, plus raw arrays for segment, semantic, depth
+│   ├── ocr.rs              # Detect scene text with YOLO26-Text and read it with PaddleOCR
+│   ├── batch.rs            # Buffered batch inference over a directory or glob of images
+│   ├── tile.rs             # Overlapping tiled inference on large images
 │   ├── annotate.rs         # Draw boxes and labels, save the annotated image
 │   ├── track.rs            # Track objects across video frames
+│   ├── video.rs            # Annotate video frames and encode them to an MP4 file
 │   └── README.md           # Examples guide
 ├── assets/                 # Test images
 │   ├── boats.jpg
