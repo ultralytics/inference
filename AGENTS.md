@@ -1,9 +1,5 @@
 # AGENTS.md
 
-This file provides guidance to AI coding agents (Claude Code, etc.) when working with code in this repository. CLAUDE.md is a symlink to this file.
-
-`ultralytics-inference` (crates.io, AGPL-3.0) is the official Rust package for YOLO-family vision model inference — detection, instance and semantic segmentation, depth estimation, classification, pose, and oriented boxes — over ONNX Runtime, with image/video/webcam sources, annotation and visualization, the `ultralytics-inference` CLI, and a WebGPU/wasm build published as `@ultralytics/yolo` on npm. The supported floor is Rust 1.92 (edition 2024).
-
 ## Core Principles (CRITICAL)
 
 **Less is more. The simplest solution is the best solution.** The action hierarchy for every change: **Delete > Replace > Add**.
@@ -31,49 +27,38 @@ After opening a PR:
 ## Commands
 
 ```bash
-# Build (native; default features = annotate + visualize)
-cargo build
-
-# Run all tests as CI does on Windows (Linux runs them in the coverage job; macOS CI uses "coreml,annotate")
-cargo test --no-default-features --features annotate,track
-
-# Run one test by name filter (add -- --ignored --exact for the network e2e tests)
-cargo test --no-default-features --features annotate test_boxes_xyxy
-
-# Lint exactly as CI (ci.yml `test` job; macOS swaps in "coreml,annotate")
+cargo build                                                          # default features: annotate, visualize
+cargo test --no-default-features --features annotate,track           # as Windows CI runs the suite
+cargo test --no-default-features --features annotate test_boxes_xyxy # one test by name filter
 cargo clippy --all-targets --no-default-features --features annotate,track -- -D warnings
-
-# Format (checked with --check in ci.yml)
-cargo fmt --all
-
-# Wasm checks (ci.yml `wasm` job)
+cargo fmt --all -- --check
 cargo build -p ultralytics-inference --lib --no-default-features --target wasm32-unknown-unknown
 cargo clippy -p ultralytics-inference-web --target wasm32-unknown-unknown -- -D warnings
-
-# npm package build (wasm-pack + tsc)
-cd web && npm ci && npm run build
-
-# Fastest end-to-end smoke test (auto-downloads yolo26n.onnx and sample images)
-cargo run -- predict
+cd web && npm ci && npm run build # wasm-pack + tsc
+cargo run -- predict              # e2e smoke test, downloads yolo26n.onnx and images
 ```
 
-- CI matrix (`ci.yml`): `test` on ubuntu/macos/windows (ubuntu lints `annotate,track` and leaves its tests to `coverage`, lints and tests `annotate,cuda,tensorrt`, and lints `annotate,openvino`, `annotate,openvino-native` and `annotate,cuda-preprocess`; macOS uploads its CoreML test coverage); `cuda` on the self-hosted GPU runner (same-repo PRs only; runs `annotate,cuda-preprocess` coverage with `--include-ignored`); `test-video` in FFmpeg 7.1/8.0/9.0 Linux containers (`--features annotate,video`); video builds on macOS (Homebrew FFmpeg 9) and Windows (FFmpeg 8.1/9.0); `wasm`; `coverage` (adds `openvino-native`, and runs the ignored OpenVINO tests on a pip OpenVINO runtime with fresh `yolo26n` detect and dynamic `yolo26n-depth` exports and `test_webcam_source_reads_frames` on a `v4l2loopback` camera fed by `ffmpeg`, skipped with a warning when the runner cannot provide the camera) uploads to Codecov; `.github/codecov.yml` carries every flag forward so commits that skip a job keep its coverage.
-- First native build downloads ONNX Runtime binaries (ort `download-binaries` feature), so builds need network once.
+- CI (`ci.yml`) runs on stable Rust; the MSRV is Rust 1.92 (edition 2024). Clippy runs with `-D warnings` per feature set: `annotate,track` (Ubuntu, Windows x64/arm64), `annotate,cuda,tensorrt`, `annotate,cuda-preprocess`, `annotate,openvino`, `annotate,openvino-native` (Ubuntu), `coreml,annotate` (macOS), `annotate,video` (Linux FFmpeg 7.1/8.0/9.0 containers), and the web crate on wasm32. A feature-gated change must lint under each set that enables it.
+- `coverage` runs `annotate,video,visualize,track,openvino-native` plus the ignored OpenVINO and webcam tests; the self-hosted `cuda` job (same-repo PRs only) runs `annotate,cuda-preprocess` with `--include-ignored`.
+- The first native build downloads ONNX Runtime binaries (`ort` `download-binaries`).
 
-## Architecture
+## Where to look
 
-Rust workspace with two crates plus an npm wrapper, all versioned together from the root `Cargo.toml`:
-
-- Root crate `ultralytics-inference`: YOLO inference library (`src/lib.rs`) and CLI binary (`src/main.rs`, thin wrapper over `src/cli/`). Pipeline: `source.rs` (images/dirs/globs/video/webcam) → `preprocessing.rs` (fused LUT letterbox) → `model.rs` (`YOLOModel`, the ONNX Runtime session via `ort`, configured by `inference.rs`'s `InferenceConfig`) → `postprocessing.rs` → `results.rs` (`Results`/`Boxes`/`Masks`/`Keypoints`/`Probs`/`Obb`/`SemanticMask`/`DepthMap`/`Speed`, mirroring the Ultralytics Python API). `model.rs` reads embedded ONNX metadata (`metadata.rs`) and auto-downloads known YOLOv8/YOLO11/YOLO26 models and sample images (`download.rs`).
-- `src/tracker/` (`track` feature): the Ultralytics trackers, one file each like `ultralytics/trackers` (`byte_tracker.rs` holds the shared step, `bot_sort.rs`, `oc_sort.rs`, `deep_oc_sort.rs`, `fast_tracker.rs` and `track_tracker.rs` add to it; `ultralytics_tracker.rs` is its own filter), with `config.rs`, `kalman_filter.rs`, `matching.rs`, pure-Rust sparse optical flow GMC (`gmc.rs`) and ONNX ReID (`reid.rs`); Ultralytics Tracker is the default as in Ultralytics; `YOLOModel::track` keeps a `Tracker` between calls like `model.track(persist=True)`, `Tracker::update` takes each frame's `Results` and, for TrackTrack on NMS models, its loose-NMS `Results`, and the `track` CLI command runs it. It also builds for wasm without `reid.rs`, so `crates/web` tracks ONNX and LiteRT results behind the npm `track()`.
-- `crates/web` (`ultralytics-inference-web`, `publish = false`): wasm32-only WebGPU bindings via `ort-web`. Excluded from `default-members`, so plain `cargo build`/`cargo test` from the root skip it; it only builds for `--target wasm32-unknown-unknown`.
-- `web/`: npm package `@ultralytics/yolo` — TypeScript wrapper (`web/src/index.ts`) over the wasm-pack output of `crates/web`, with an optional LiteRT.js backend for `.tflite` models.
-- GPU/accelerator features (`cuda`, `tensorrt`, `coreml`, …) gate no public API; docs.rs builds with `annotate,visualize,video,track` only (see `[package.metadata.docs.rs]`).
+- CLI: `src/main.rs` (thin) → `src/cli/args.rs` (clap options, defaults from `InferenceConfig::DEFAULT_*`), `src/cli/predict.rs` (`predict` and `track`).
+- Pipeline: `src/source.rs` → `src/preprocessing.rs` → `src/model.rs` (`YOLOModel`, ONNX Runtime session, configured by `InferenceConfig` in `src/inference.rs`) → `src/postprocessing.rs` → `src/results.rs` (mirrors the Ultralytics Python `Results` API). Tiling in `src/model/tiling.rs`, batching in `src/batch.rs`.
+- Model metadata and auto-download: `src/metadata.rs`, `src/download.rs`. Devices/providers: `src/device.rs`; native OpenVINO IR: `src/openvino.rs`; fused CUDA preprocessing: `src/cuda_inference.rs`.
+- Drawing: `src/annotate.rs`, `src/visualizer/`; saving: `src/io.rs`; OCR: `src/ocr.rs`.
+- Tracking (`track` feature): `src/tracker/`, one file per tracker like `ultralytics/trackers`; `byte_tracker.rs` holds the shared step, `ultralytics_tracker.rs` (the default) is its own filter. Builds for wasm without `reid.rs`.
+- Browser: `crates/web` (`ultralytics-inference-web`, wasm32-only, `publish = false`, excluded from `default-members`) and the npm package `@ultralytics/yolo` in `web/` (`web/src/index.ts`).
 
 ## Conventions
 
-- Every source file starts with the `// Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license` header — Ultralytics Actions adds them automatically; don't add or revert manually.
-- Ultralytics Actions (`format.yml`) also runs prettier (YAML/JSON/Markdown), and codespell on PRs; expect bot commits on your PR branch. Format markdown exactly as the bot does, never with unpinned defaults: `npx prettier@3.8.5 --print-width 120 --write`, adding `--tab-width 4` for `docs/**/*.md`.
-- Lints are strict: clippy `all`/`pedantic`/`nursery`/`cargo` plus `missing_docs` and `unsafe_code` warn in the root crate's `[lints]` (`crates/web` sets only the latter two; CI promotes all to errors with `-D warnings`), and `src/lib.rs`/`src/main.rs` deny `dead_code` — document all public items and delete unused code.
-- Unit tests live inline in `src/` modules; integration tests in `tests/integration_test.rs`. The e2e tests that download models/images (e.g. `test_run_prediction_e2e`) are `#[ignore]`d — run them explicitly with `-- --ignored`; macOS CI runs `test_coreml_model_loads_and_warms_up` this way, and the `coverage` job runs the OpenVINO and webcam tests. The plain suite passes offline: `src/batch.rs` and the default-source, tracking, segmentation and ReID tests in `tests/integration_test.rs` skip when their models cannot be downloaded (the last three build only with `track` and `video`, so they run in the `coverage` job), and `src/annotate.rs` renders without labels until `Arial.ttf` is cached under `dirs::config_dir()/Ultralytics/`.
-- Version bumps update root `Cargo.toml`, `crates/web/Cargo.toml`, `web/package.json`, and both lockfiles together (`publish.yml` runs `cargo publish --locked`). On push to main, `publish.yml` tags `v{version}`, creates the GitHub release, and publishes to crates.io when that tag is missing, and `npm-publish.yml` publishes `@ultralytics/yolo` when that version is missing from npm, so merging a bump releases both.
+- Lints are strict: the root crate's `[lints]` warns on clippy `all`/`pedantic`/`nursery`/`cargo`, `missing_docs` and `unsafe_code` (`crates/web` only the last two), CI promotes them to errors, and `src/lib.rs`/`src/main.rs` deny `dead_code`. Document every public item and delete unused code.
+- Unit tests live inline in `src/`; integration tests in `tests/integration_test.rs`. Network, GPU, OpenVINO and webcam tests are `#[ignore]`d and run explicitly with `-- --ignored`; the plain suite passes offline because model-dependent tests skip when downloads fail.
+- `docs/CUDA.md`, `docs/DGX.md` and `docs/OPENVINO.md` are rendered into rustdoc by `src/lib.rs` (`include_str!`), so their `rust,no_run` blocks compile as doctests. Ultralytics Actions adds license headers and formats Markdown with Prettier (`--tab-width 4` under `docs/`); don't add headers by hand.
+- Versions move together: root `Cargo.toml`, `crates/web/Cargo.toml`, `web/package.json`, `Cargo.lock` and `web/package-lock.json`. On push to `main`, `publish.yml` tags `v{version}`, releases and runs `cargo publish --locked` when the version is not yet on crates.io, and `npm-publish.yml` publishes `@ultralytics/yolo` when it is not yet on npm, so merging a bump releases both.
+
+## Pitfalls
+
+- GPU/accelerator features (`cuda`, `tensorrt`, `coreml`, …) gate no public API; docs.rs builds only `annotate,visualize,video,track`.
+- The core crate must keep compiling for `wasm32-unknown-unknown` with `--no-default-features`: native-only dependencies sit under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`, so code using them needs the same `cfg`.
