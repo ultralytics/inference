@@ -209,7 +209,7 @@ pub struct YOLOModel {
     /// result follows the image's own one ([`crate::tracker::Tracker::loose_iou`]).
     pub(crate) loose_iou: Option<f32>,
     /// While a tracker matches detector features, whether the finest `embed` output is sampled for each
-    /// result ([`crate::tracker::Tracker::detector_settings`]).
+    /// result ([`crate::tracker::Tracker::configure`]).
     pub(crate) track_features: bool,
 }
 
@@ -1651,63 +1651,30 @@ impl YOLOModel {
         predict: impl FnOnce(&mut Self) -> Result<Vec<Results>>,
     ) -> Result<Vec<Results>> {
         use crate::tracker::{Tracker, TrackerConfig};
-        let conf = self.config.confidence_threshold;
-        let asked = self.track_conf.unwrap_or(conf);
-        let tiled = self.config.tile.is_some();
-        let settings = match &self.tracker {
-            Some((name, t)) if name == tracker => t.detector_settings(asked, &self.metadata, tiled),
-            _ => {
-                let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
-                let settings = new.detector_settings(asked, &self.metadata, tiled);
-                self.tracker = Some((tracker.to_owned(), new));
-                settings
-            }
-        };
-        (
-            self.config.confidence_threshold,
-            self.loose_iou,
-            self.track_features,
-        ) = settings;
-        let classes = self.lift_classes();
-        let results = predict(self);
-        (self.config.confidence_threshold, self.loose_iou) = (conf, None);
-        self.track_features = false;
-        if let Some((c, max_det)) = &classes {
-            (self.config.classes, self.config.max_det) = (Some(c.clone()), *max_det);
+        if !matches!(&self.tracker, Some((name, _)) if name == tracker) {
+            let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
+            self.tracker = Some((tracker.to_owned(), new));
         }
+        let saved = self.config.clone();
+        self.config.confidence_threshold = self.track_conf.unwrap_or(saved.confidence_threshold);
+        if let Some((_, t)) = &mut self.tracker {
+            (self.loose_iou, self.track_features) = t.configure(&mut self.config, &self.metadata);
+        }
+        let results = predict(self);
+        (self.config, self.loose_iou, self.track_features) = (saved, None, false);
         let mut results = results?;
         let loose = results.drain(1..).next();
         if let (Some((_, t)), Some(result)) = (&mut self.tracker, results.first_mut()) {
-            t.set_classes(classes);
             t.update(result, loose.as_ref())?;
         }
         Ok(results)
     }
 
-    /// Take `classes` and `max_det` off NMS while `Ultralytics Tracker` matches detection
-    /// features, so every class counts as its crowd evidence.
-    #[cfg(feature = "track")]
-    fn lift_classes(&mut self) -> Option<(Vec<usize>, usize)> {
-        let detect = self.track_features && self.metadata.task == Task::Detect;
-        let classes = self.config.classes.take_if(|_| detect)?;
-        let max_det = std::mem::replace(&mut self.config.max_det, usize::MAX);
-        Some((classes, max_det))
-    }
-
-    /// Detect the way `tracker` asks for ([`crate::tracker::Tracker::detector_settings`]), for the
-    /// CLI, which runs the tracker beside `predict`.
+    /// Detect the way `tracker` asks for ([`crate::tracker::Tracker::configure`]), for the CLI,
+    /// which runs the tracker beside `predict`.
     #[cfg(feature = "track")]
     pub(crate) fn configure_for_tracker(&mut self, tracker: &mut crate::tracker::Tracker) {
-        (
-            self.config.confidence_threshold,
-            self.loose_iou,
-            self.track_features,
-        ) = tracker.detector_settings(
-            self.config.confidence_threshold,
-            &self.metadata,
-            self.config.tile.is_some(),
-        );
-        tracker.set_classes(self.lift_classes());
+        (self.loose_iou, self.track_features) = tracker.configure(&mut self.config, &self.metadata);
     }
 
     /// Run inference on a `DynamicImage`.
