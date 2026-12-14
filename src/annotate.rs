@@ -8,9 +8,6 @@
 #[allow(clippy::wildcard_imports)] // native: rayon prelude; wasm: sequential shims
 use crate::parallel::*;
 use crate::results::Results;
-
-/// Pixels handed to one task when blending a full-frame overlay across cores.
-const BLEND_CHUNK: usize = 4096;
 use crate::visualizer::color::{Color, Colormap, DEPTH_ALPHA, DepthViz};
 use crate::visualizer::skeleton::{KPT_COLOR_INDICES, LIMB_COLOR_INDICES, SKELETON};
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
@@ -26,6 +23,9 @@ use std::time::{Duration, Instant};
 
 /// Assets URL for downloading fonts
 const ASSETS_URL: &str = "https://github.com/ultralytics/assets/releases/download/v0.0.0";
+
+/// Pixels handed to one task when blending a full-frame overlay across cores.
+const BLEND_CHUNK: usize = 4096;
 
 /// Drawing options for [`annotate_image_with_options`].
 ///
