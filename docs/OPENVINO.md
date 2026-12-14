@@ -7,7 +7,7 @@
 ```toml
 # Cargo.toml
 [dependencies]
-ultralytics-inference = { version = "0.0.69", features = ["openvino-native"] }
+ultralytics-inference = { version = "0.0.70", features = ["openvino-native"] }
 ```
 
 ```bash
@@ -19,7 +19,7 @@ Building needs no OpenVINO install. The runtime libraries are loaded when the fi
 
 ## Requirements
 
-- OpenVINO runtime (tested with 2026.4), installed with the official guide for [Linux](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-linux.html), [Windows](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-windows.html) or [macOS](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-macos.html)
+- OpenVINO runtime (tested with 2026.5), installed with the official guide for [Linux](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-linux.html), [Windows](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-windows.html) or [macOS](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-macos.html)
 - For `xpu` or `npu`, an Intel GPU or NPU with its driver ([GPU setup][gpu], [NPU setup][npu]). macOS has the CPU device only.
 - Rust 1.92+
 
