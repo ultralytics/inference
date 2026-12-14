@@ -9,7 +9,7 @@ default-members = ["."]
 
 [package]
 name = "ultralytics-inference"
-version = "0.0.69"
+version = "0.0.70"
 edition = "2024"
 rust-version = "1.92"
 authors = [
@@ -105,7 +105,7 @@ image = { version = "^0.25", default-features = false, features = [
 # targets only (see the `cfg(not(target_arch = "wasm32"))`
 fast_image_resize = { version = "^6.0", features = ["image"] }
 # SIMD for fast preprocessing
-wide = "^1.5"
+wide = "^1.8"
 
 # LRU cache for preprocessing LUT
 lru = "^0.19"

@@ -943,26 +943,25 @@ fn load_tracker(
 /// Shared by [`YoloModel::run`] and [`YoloPipeline::postprocess`].
 fn decode_views(
     m: &ModelMetadata,
-    tracker: Option<&mut Tracker>,
+    mut tracker: Option<&mut Tracker>,
     mut views: Vec<(&[f32], Vec<usize>)>,
     config: &InferenceConfig,
     (pre, orig_img, speed, inference_shape): (&PreprocessResult, Array3<u8>, Speed, (u32, u32)),
 ) -> Result<(Results, Vec<u8>), JsError> {
     // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
     let features = views.split_off(views.len().saturating_sub(m.embed));
-    let settings =
-        (tracker.as_ref()).map(|t| t.detector_settings(config.confidence_threshold, m, false));
+    let tracked = tracker.as_deref_mut().map(|t| {
+        let mut config = config.clone();
+        let (loose_iou, features) = t.configure(&mut config, m);
+        (config, loose_iou, features)
+    });
     let feature = features
         .into_iter()
         .next()
-        .filter(|_| settings.is_some_and(|s| s.2));
-    let recover = settings.map(|(conf, ..)| InferenceConfig {
-        confidence_threshold: conf,
-        ..config.clone()
-    });
-    let config = recover.as_ref().unwrap_or(config);
-    let loose = settings
-        .and_then(|s| s.1)
+        .filter(|_| tracked.as_ref().is_some_and(|t| t.2));
+    let config = tracked.as_ref().map_or(config, |t| &t.0);
+    let loose = (tracked.as_ref())
+        .and_then(|t| t.1)
         .map(|iou| loose_results(views.clone(), m, pre, config, iou, inference_shape));
     let (tracking, mut masks, mut overlay) = (tracker.is_some(), Vec::new(), Vec::new());
     let mut results = postprocess_with_head_masks(

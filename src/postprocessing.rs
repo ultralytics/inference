@@ -496,7 +496,7 @@ fn best_scores<T>(
             };
             let (blocks, rest) = row[4..4 + num_classes].as_chunks::<8>();
             for (b, block) in blocks.iter().enumerate() {
-                if f32x8::new(*block).simd_gt(conf_v).any() {
+                if f32x8::from_array(*block).simd_gt(conf_v).any() {
                     scan(b * 8, block);
                 }
             }
@@ -519,7 +519,7 @@ fn best_scores<T>(
                 .zip(score_blocks.iter_mut())
                 .zip(class_blocks.iter_mut())
             {
-                if f32x8::new(*block).simd_gt(conf_v).any() {
+                if f32x8::from_array(*block).simd_gt(conf_v).any() {
                     for k in 0..8 {
                         if block[k] > bests[k] {
                             bests[k] = block[k];

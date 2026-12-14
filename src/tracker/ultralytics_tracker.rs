@@ -271,6 +271,8 @@ pub(super) struct UltralyticsTracker {
     confidence_scale: f64,
     /// The running mean and between-object variance of the features of the scene.
     scene: Option<(Vec<f64>, Vec<f64>)>,
+    /// The classes to track and at most how many of their rows, when detections hold every class.
+    pub(super) classes: Option<(Vec<usize>, usize)>,
 }
 
 impl UltralyticsTracker {
@@ -285,6 +287,7 @@ impl UltralyticsTracker {
             time: 0.0,
             confidence_scale: 1.0,
             scene: None,
+            classes: None,
         }
     }
 
@@ -876,7 +879,7 @@ impl UltralyticsTracker {
     ) -> Vec<Hit> {
         self.time += dt;
         let floor = low_thresh.min(f64::from(RECOVERY_FLOOR));
-        let idx: Vec<usize> = (0..conf.len())
+        let mut idx: Vec<usize> = (0..conf.len())
             .filter(|&i| {
                 let b = boxes[i];
                 f64::from(conf[i]) >= floor
@@ -885,13 +888,19 @@ impl UltralyticsTracker {
                     && b[3] > b[1]
             })
             .collect();
-        let confs: Vec<f64> = idx.iter().map(|&i| f64::from(conf[i])).collect();
+        let mut confs: Vec<f64> = idx.iter().map(|&i| f64::from(conf[i])).collect();
         // Weigh the lower score quantile more as evidence from weak detections accumulates.
         let seed = low_thresh.max(new_thresh);
         let weak_mass: f64 = confs
             .iter()
             .map(|c| (1.0 - c / seed.max(1e-8)).max(0.0))
             .sum();
+        if let Some((c, max_det)) = &self.classes {
+            // Every class is crowd evidence; only the requested ones are tracked, capped like NMS.
+            idx.retain(|&i| c.contains(&(label[i] as usize)));
+            idx.truncate(*max_det);
+            confs = idx.iter().map(|&i| f64::from(conf[i])).collect();
+        }
         let odds = (weak_mass / 42.0).powi(8);
         let adaptation = odds / (1.0 + odds);
         let mut scale = 1.0;

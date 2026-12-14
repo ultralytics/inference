@@ -196,11 +196,11 @@ pub(crate) fn nms_sorted_per_class(
         while j < n {
             if n - j >= 8 {
                 if (0..8).any(|k| classes[j + k] == ac && !suppressed[j + k]) {
-                    let bx1 = f32x8::new(x1[j..j + 8].try_into().expect("chunk of 8"));
-                    let by1 = f32x8::new(y1[j..j + 8].try_into().expect("chunk of 8"));
-                    let bx2 = f32x8::new(x2[j..j + 8].try_into().expect("chunk of 8"));
-                    let by2 = f32x8::new(y2[j..j + 8].try_into().expect("chunk of 8"));
-                    let ba = f32x8::new(areas[j..j + 8].try_into().expect("chunk of 8"));
+                    let bx1 = f32x8::from_array(x1[j..j + 8].try_into().expect("chunk of 8"));
+                    let by1 = f32x8::from_array(y1[j..j + 8].try_into().expect("chunk of 8"));
+                    let bx2 = f32x8::from_array(x2[j..j + 8].try_into().expect("chunk of 8"));
+                    let by2 = f32x8::from_array(y2[j..j + 8].try_into().expect("chunk of 8"));
+                    let ba = f32x8::from_array(areas[j..j + 8].try_into().expect("chunk of 8"));
 
                     let ix1 = ax1.max(bx1);
                     let iy1 = ay1.max(by1);
@@ -331,7 +331,7 @@ pub fn nms_rotated_per_class(
     };
     let terms: [fn(&ProbIouBox) -> f32; 5] = [|p| p.x, |p| p.y, |p| p.a, |p| p.b, |p| p.c];
     let [xs, ys, avs, bvs, cvs] = terms.map(column);
-    let lanes = |v: &[f32], j: usize| f32x8::new(std::array::from_fn(|k| v[j + k]));
+    let lanes = |v: &[f32], j: usize| f32x8::from_array(std::array::from_fn(|k| v[j + k]));
 
     let mut keep = vec![];
     let mut suppressed = vec![false; n];

@@ -58,6 +58,7 @@ use std::f32::consts::PI;
 use ndarray::{Array2, Array3, Axis};
 
 use crate::error::Result;
+use crate::inference::InferenceConfig;
 use crate::metadata::ModelMetadata;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::model::YOLOModel;
@@ -377,8 +378,9 @@ impl Tracker {
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let (reid, still) = (self.reid.take(), self.still);
+        let classes = self.ultralytics.classes.take();
         *self = Self::with_reid(self.config.clone(), reid);
-        self.still = still;
+        (self.still, self.ultralytics.classes) = (still, classes);
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
@@ -400,32 +402,27 @@ impl Tracker {
         self.still = still;
     }
 
-    /// What a model with `metadata` is asked to do for this tracker: the confidence to detect with
-    /// for `conf`, the NMS `IoU` of [`Tracker::loose_iou`] and whether to sample the finest `embed`
-    /// feature map into [`Results::feats`]. `Ultralytics Tracker` matches those features when the
-    /// model has them, and then also takes the faint detections it recovers tracks from on video,
-    /// as Ultralytics does. Tiled inference merges its results without features.
-    #[must_use]
-    pub fn detector_settings(
-        &self,
-        conf: f32,
+    /// Set `config` up for this tracker and return the NMS `IoU` of [`Tracker::loose_iou`] and
+    /// whether to sample the finest `embed` feature map into [`Results::feats`]. With those
+    /// features `Ultralytics Tracker` also takes faint detections on video and every class as
+    /// crowd evidence, tracking only `classes`, as Ultralytics does. Tiling merges without them.
+    pub fn configure(
+        &mut self,
+        config: &mut InferenceConfig,
         metadata: &ModelMetadata,
-        tiled: bool,
-    ) -> (f32, Option<f32>, bool) {
+    ) -> (Option<f32>, bool) {
         let features = self.config.tracker_type == TrackerType::UltralyticsTracker
             && self.config.with_reid
             && metadata.embed > 0
-            && !tiled;
-        let faint = features
-            && metadata.task == Task::Detect
-            && !self.still
-            && conf <= self.config.track_low_thresh;
-        let conf = if faint {
-            conf.min(ultralytics_tracker::RECOVERY_FLOOR)
-        } else {
-            conf
-        };
-        (conf, self.loose_iou(metadata), features)
+            && config.tile.is_none();
+        let detect = features && metadata.task == Task::Detect;
+        if detect && !self.still && config.confidence_threshold <= self.config.track_low_thresh {
+            config.confidence_threshold =
+                (config.confidence_threshold).min(ultralytics_tracker::RECOVERY_FLOOR);
+        }
+        self.ultralytics.classes = (config.classes.take_if(|_| detect))
+            .map(|c| (c, std::mem::replace(&mut config.max_det, usize::MAX)));
+        (self.loose_iou(metadata), features)
     }
 
     /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
@@ -589,7 +586,14 @@ impl Tracker {
             feats.map(|f| (f, rows.iter().all(|r| r.1.is_none()))),
         );
         if hits.is_empty() && self.still {
-            return None;
+            // Still images keep their detections without ids, of the requested classes only.
+            let (c, max_det) = self.ultralytics.classes.as_ref()?;
+            let idx: Vec<usize> = (0..rows.len())
+                .filter(|&i| c.contains(&(rows[i].3 as usize)))
+                .take(*max_det)
+                .collect();
+            keep_rows(result, &idx);
+            return Some(idx);
         }
         let shown: Vec<Shown> = hits
             .iter()
@@ -708,6 +712,18 @@ mod tests {
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.3, 0.0]]);
             tracker.update(&mut r, None).unwrap();
             assert_eq!(r.boxes.unwrap().len(), kept);
+            // With `classes` set, only the requested classes come back, at most `max_det` of them.
+            tracker.ultralytics.classes = Some((vec![0], 1));
+            for _ in 0..4 {
+                let mut r = frame(&[
+                    [10.0, 10.0, 60.0, 90.0, 0.9, 0.0],
+                    [200.0, 10.0, 260.0, 90.0, 0.9, 1.0],
+                    [400.0, 10.0, 460.0, 90.0, 0.8, 0.0],
+                ]);
+                tracker.update(&mut r, None).unwrap();
+                let b = r.boxes.unwrap();
+                assert!(b.len() <= 1 && b.cls().iter().all(|&c| c == 0.0), "{still}");
+            }
         }
     }
 
@@ -730,16 +746,21 @@ mod tests {
             embed: 1,
             ..ModelMetadata::default()
         };
-        let conf = |t: &Tracker, c, m: &ModelMetadata| t.detector_settings(c, m, false);
-        assert!((conf(&tracker, 0.1, &metadata).0 - 0.065).abs() < 1e-6);
-        assert!((conf(&tracker, 0.25, &metadata).0 - 0.25).abs() < 1e-6);
-        assert!(conf(&tracker, 0.1, &metadata).2);
-        assert!((tracker.detector_settings(0.1, &metadata, true).0 - 0.1).abs() < 1e-6);
+        let conf = |t: &mut Tracker, c, m: &ModelMetadata, tile| {
+            let mut config = InferenceConfig::new().with_confidence(c);
+            config.tile = tile;
+            let features = t.configure(&mut config, m).1;
+            (config.confidence_threshold, features)
+        };
+        assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.065).abs() < 1e-6);
+        assert!((conf(&mut tracker, 0.25, &metadata, None).0 - 0.25).abs() < 1e-6);
+        assert!(conf(&mut tracker, 0.1, &metadata, None).1);
+        assert!((conf(&mut tracker, 0.1, &metadata, Some(2)).0 - 0.1).abs() < 1e-6);
         metadata.embed = 0;
-        assert!((conf(&tracker, 0.1, &metadata).0 - 0.1).abs() < 1e-6);
+        assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.1).abs() < 1e-6);
         metadata.embed = 1;
         tracker.set_still(true);
-        assert!((conf(&tracker, 0.1, &metadata).0 - 0.1).abs() < 1e-6);
+        assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.1).abs() < 1e-6);
     }
 
     #[test]
