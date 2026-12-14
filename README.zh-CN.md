@@ -685,8 +685,12 @@ inference/
 │   ├── basic.rs            # 加载模型、运行推理、打印检测结果
 │   ├── config.rs           # 设置置信度、IoU、图片尺寸和设备
 │   ├── tasks.rs            # 每个任务的结果概览，另含分割、语义分割、深度的原始数组
+│   ├── ocr.rs              # 用 YOLO26-Text 检测场景文字并用 PaddleOCR 识别
+│   ├── batch.rs            # 对目录或通配符匹配的图片进行缓冲批量推理
+│   ├── tile.rs             # 对大图进行重叠分块推理
 │   ├── annotate.rs         # 绘制边界框和标签，保存标注后的图片
 │   ├── track.rs            # 跨视频帧跟踪目标
+│   ├── video.rs            # 标注视频帧并编码为 MP4 文件
 │   └── README.md           # 示例说明
 ├── assets/                 # 测试图片
 │   ├── boats.jpg
