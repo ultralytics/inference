@@ -803,6 +803,14 @@ mod tests {
         let mut r = frame(&[[11.0, 10.0, 61.0, 90.0, 0.9, 0.0]]);
         tracker.update(&mut r, None).unwrap();
         assert_eq!(r.boxes.unwrap().id().unwrap().to_vec(), vec![1.0]);
+        let mut config: TrackerConfig = TrackerType::UltralyticsTracker.into();
+        config.new_track_thresh = 0.3;
+        let mut tracker = Tracker::without_reid(config);
+        assert!((0..60).any(|_| {
+            let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.45, 0.0]]);
+            tracker.update(&mut r, None).unwrap();
+            !r.boxes.unwrap().is_empty()
+        }));
     }
 
     #[test]

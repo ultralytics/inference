@@ -978,8 +978,10 @@ impl UltralyticsTracker {
             }
         }
         self.observe_scene(&dets, low_thresh, dt);
+        // A lower `new_track_thresh` lowers the pivot so steady scores above it can confirm.
+        let pivot = (new_thresh - 0.15).min(0.4);
         let evidence =
-            |c: f64| -0.5 * (-dt / 0.5).exp_m1() * (calibrated(c) - 0.4).clamp(-0.5, 0.5);
+            |c: f64| -0.5 * (-dt / 0.5).exp_m1() * (calibrated(c) - pivot).clamp(-0.5, 0.5);
         for (j, d) in dets.iter().enumerate() {
             if matched[j] >= 0 {
                 self.update_match(
@@ -1056,7 +1058,7 @@ impl UltralyticsTracker {
             let (t, d) = (&self.tracks[matched[j] as usize], &dets[j]);
             let ready = t.hits >= 3 || (t.hits >= 2 && t.confidence > 0.55);
             let mut credible = (t.peak >= 0.75 && t.confidence + d.conf > 1.15)
-                || (t.confidence >= 0.4 && t.confidence_integral >= 0.065);
+                || (t.confidence >= pivot && t.confidence_integral >= 0.065);
             if scale > 1.0 {
                 // Require repeated evidence before showing an identity from lower scores.
                 let sustained = t.hits >= 6 && t.confidence_integral >= 0.040;
