@@ -956,8 +956,15 @@ fn decode_views(
         .into_iter()
         .next()
         .filter(|_| settings.is_some_and(|s| s.2));
+    // NMS keeps every class while `Ultralytics Tracker` matches detection features, which then
+    // tracks only `classes`, as the native `YOLOModel::track` does.
+    let lifted = (config.classes.clone())
+        .filter(|_| feature.is_some() && m.task == Task::Detect)
+        .map(|c| (c, config.max_det));
     let recover = settings.map(|(conf, ..)| InferenceConfig {
         confidence_threshold: conf,
+        classes: config.classes.clone().filter(|_| lifted.is_none()),
+        max_det: lifted.as_ref().map_or(config.max_det, |_| usize::MAX),
         ..config.clone()
     });
     let config = recover.as_ref().unwrap_or(config);
@@ -992,6 +999,7 @@ fn decode_views(
         results.feats = sample_features(data, &shape, &results, pre);
     }
     if let Some(t) = tracker {
+        t.set_classes(lifted);
         overlay = track(t, &mut results, loose.as_ref(), &masks)?;
     }
     Ok((results, overlay))

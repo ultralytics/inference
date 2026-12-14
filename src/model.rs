@@ -1668,21 +1668,36 @@ impl YOLOModel {
             self.loose_iou,
             self.track_features,
         ) = settings;
+        let classes = self.lift_classes();
         let results = predict(self);
         (self.config.confidence_threshold, self.loose_iou) = (conf, None);
         self.track_features = false;
+        if let Some((c, max_det)) = &classes {
+            (self.config.classes, self.config.max_det) = (Some(c.clone()), *max_det);
+        }
         let mut results = results?;
         let loose = results.drain(1..).next();
         if let (Some((_, t)), Some(result)) = (&mut self.tracker, results.first_mut()) {
+            t.set_classes(classes);
             t.update(result, loose.as_ref())?;
         }
         Ok(results)
     }
 
+    /// Take `classes` and `max_det` off NMS while `Ultralytics Tracker` matches detection
+    /// features, so every class counts as its crowd evidence.
+    #[cfg(feature = "track")]
+    fn lift_classes(&mut self) -> Option<(Vec<usize>, usize)> {
+        let detect = self.track_features && self.metadata.task == Task::Detect;
+        let classes = self.config.classes.take_if(|_| detect)?;
+        let max_det = std::mem::replace(&mut self.config.max_det, usize::MAX);
+        Some((classes, max_det))
+    }
+
     /// Detect the way `tracker` asks for ([`crate::tracker::Tracker::detector_settings`]), for the
     /// CLI, which runs the tracker beside `predict`.
     #[cfg(feature = "track")]
-    pub(crate) fn configure_for_tracker(&mut self, tracker: &crate::tracker::Tracker) {
+    pub(crate) fn configure_for_tracker(&mut self, tracker: &mut crate::tracker::Tracker) {
         (
             self.config.confidence_threshold,
             self.loose_iou,
@@ -1692,6 +1707,7 @@ impl YOLOModel {
             &self.metadata,
             self.config.tile.is_some(),
         );
+        tracker.set_classes(self.lift_classes());
     }
 
     /// Run inference on a `DynamicImage`.

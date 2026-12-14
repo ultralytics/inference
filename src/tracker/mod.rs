@@ -377,8 +377,9 @@ impl Tracker {
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let (reid, still) = (self.reid.take(), self.still);
+        let classes = self.ultralytics.classes.take();
         *self = Self::with_reid(self.config.clone(), reid);
-        self.still = still;
+        (self.still, self.ultralytics.classes) = (still, classes);
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
@@ -398,6 +399,12 @@ impl Tracker {
     /// ids when it has no track to show, as Ultralytics does for images that do not persist.
     pub const fn set_still(&mut self, still: bool) {
         self.still = still;
+    }
+
+    /// Track only the given classes, at most the given count a frame, from detections of every
+    /// class, which `Ultralytics Tracker` reads as crowd evidence. `None` tracks every row.
+    pub fn set_classes(&mut self, classes: Option<(Vec<usize>, usize)>) {
+        self.ultralytics.classes = classes;
     }
 
     /// What a model with `metadata` is asked to do for this tracker: the confidence to detect with
@@ -589,7 +596,14 @@ impl Tracker {
             feats.map(|f| (f, rows.iter().all(|r| r.1.is_none()))),
         );
         if hits.is_empty() && self.still {
-            return None;
+            // Still images keep their detections without ids, of the requested classes only.
+            let (c, max_det) = self.ultralytics.classes.as_ref()?;
+            let idx: Vec<usize> = (0..rows.len())
+                .filter(|&i| c.contains(&(rows[i].3 as usize)))
+                .take(*max_det)
+                .collect();
+            keep_rows(result, &idx);
+            return Some(idx);
         }
         let shown: Vec<Shown> = hits
             .iter()
@@ -708,6 +722,18 @@ mod tests {
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.3, 0.0]]);
             tracker.update(&mut r, None).unwrap();
             assert_eq!(r.boxes.unwrap().len(), kept);
+            // With `classes` set, only the requested classes come back, at most `max_det` of them.
+            tracker.set_classes(Some((vec![0], 1)));
+            for _ in 0..4 {
+                let mut r = frame(&[
+                    [10.0, 10.0, 60.0, 90.0, 0.9, 0.0],
+                    [200.0, 10.0, 260.0, 90.0, 0.9, 1.0],
+                    [400.0, 10.0, 460.0, 90.0, 0.8, 0.0],
+                ]);
+                tracker.update(&mut r, None).unwrap();
+                let b = r.boxes.unwrap();
+                assert!(b.len() <= 1 && b.cls().iter().all(|&c| c == 0.0), "{still}");
+            }
         }
     }
 

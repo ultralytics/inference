@@ -219,7 +219,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     #[cfg(feature = "track")]
     if let Some(t) = &mut tracker {
         t.tracker.set_still(!is_video);
-        model.configure_for_tracker(&t.tracker);
+        model.configure_for_tracker(&mut t.tracker);
     }
     #[cfg(not(feature = "video"))]
     if is_video {
