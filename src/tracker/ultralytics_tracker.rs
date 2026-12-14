@@ -846,8 +846,7 @@ impl UltralyticsTracker {
         t.confidence_integral = (-gap / 0.5).exp() * t.confidence_integral + evidence * r;
         t.confidence += -(-dt / 0.25).exp_m1() * (d.conf - t.confidence) * r;
         t.peak = t.peak.max(d.conf);
-        let interrupted = t.pending > 0 && t.missed > 1;
-        t.pending = if gap >= 1.0 || interrupted {
+        t.pending = if t.missed > 1 && (gap >= 1.0 || t.pending > 0) {
             2
         } else {
             t.pending.saturating_sub(u32::from(reliable))
@@ -1132,15 +1131,15 @@ mod tests {
         assert!(ids[2..].iter().all(|i| i == &[1, 2]), "{ids:?}");
     }
 
-    fn gap(t: &mut UltralyticsTracker, dt: f64) {
+    fn gap(t: &mut UltralyticsTracker, dt: f64, boxes: &[[f32; 4]]) -> Vec<Hit> {
         t.update(
-            (&[], &[], &[]),
+            (boxes, &vec![0.9; boxes.len()], &vec![0.0; boxes.len()]),
             (480, 640),
             &IDENTITY,
             dt,
             (0.1, 0.55, 10.0),
             None,
-        );
+        )
     }
 
     /// A tracker with one mature identity per box in `boxes`, each seen four frames.
@@ -1198,7 +1197,7 @@ mod tests {
     fn test_lost_track_is_found_again_after_a_short_and_a_long_gap() {
         for seconds in [0.2, 1.5] {
             let mut t = mature(&[[300.0, 200.0, 360.0, 300.0]]);
-            gap(&mut t, seconds);
+            gap(&mut t, seconds, &[]);
             assert_eq!(t.tracks[0].missed, 1);
             step(&mut t, &[[302.0, 200.0, 362.0, 300.0]], &[0.9]);
             assert_eq!((t.tracks.len(), t.tracks[0].id), (1, 1), "{seconds}");
@@ -1209,6 +1208,9 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(shown, if seconds > 1.0 { [0, 1, 1] } else { [1, 1, 1] });
         }
+        // Frames a second apart show the identity once it is confirmed.
+        let mut t = UltralyticsTracker::new();
+        assert!((0..4).any(|_| !gap(&mut t, 1.0, &[[300.0, 200.0, 360.0, 300.0]]).is_empty()));
     }
 
     #[test]
