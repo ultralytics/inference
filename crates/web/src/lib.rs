@@ -35,8 +35,7 @@ use wasm_bindgen::prelude::*;
 
 use ultralytics_inference::metadata::ModelMetadata;
 use ultralytics_inference::postprocessing::{
-    filter_semantic_classes, postprocess_semantic_mask, postprocess_with_head,
-    postprocess_with_head_masks, sample_features,
+    filter_semantic_classes, postprocess_frame, postprocess_semantic_mask,
 };
 use ultralytics_inference::preprocessing::{
     PreprocessResult, calculate_rect_size, preprocess_for_task,
@@ -960,67 +959,28 @@ fn decode_views(
         .next()
         .filter(|_| tracked.as_ref().is_some_and(|t| t.2));
     let config = tracked.as_ref().map_or(config, |t| &t.0);
-    let loose = (tracked.as_ref())
-        .and_then(|t| t.1)
-        .map(|iou| loose_results(views.clone(), m, pre, config, iou, inference_shape));
     let (tracking, mut masks, mut overlay) = (tracker.is_some(), Vec::new(), Vec::new());
-    let mut results = postprocess_with_head_masks(
+    let (mut results, loose) = postprocess_frame(
         views,
-        m.task,
+        m,
         pre,
         config,
-        Arc::clone(&m.names),
-        orig_img,
-        String::new(),
-        speed,
-        inference_shape,
-        m.end2end,
-        m.kpt_shape,
-        m.is_detr(),
-        &mut |mask, box_data| {
+        (orig_img, String::new(), speed, inference_shape),
+        tracked.as_ref().and_then(|t| t.1),
+        feature,
+        Some(&mut |mask, box_data| {
             let mask = InstanceMask::new(mask, box_data, &m.colors);
             if tracking {
                 masks.push(mask.into_owned());
             } else {
                 mask.draw(&mut overlay);
             }
-        },
+        }),
     );
-    results.colors = Arc::clone(&m.colors);
-    if let Some((data, shape)) = feature {
-        results.feats = sample_features(data, &shape, &results, pre);
-    }
     if let Some(t) = tracker {
         overlay = track(t, &mut results, loose.as_ref(), &masks)?;
     }
     Ok((results, overlay))
-}
-
-/// The detections of `views` after an NMS at `iou`, which `TrackTrack` recovers boxes from.
-fn loose_results(
-    views: Vec<(&[f32], Vec<usize>)>,
-    m: &ModelMetadata,
-    pre: &PreprocessResult,
-    config: &InferenceConfig,
-    iou: f32,
-    inference_shape: (u32, u32),
-) -> Results {
-    let config = config.clone().with_iou(iou);
-    let (names, img) = (Arc::clone(&m.names), Array3::zeros((0, 0, 3)));
-    postprocess_with_head(
-        views,
-        m.task,
-        pre,
-        &config,
-        names,
-        img,
-        String::new(),
-        Speed::default(),
-        inference_shape,
-        m.end2end,
-        m.kpt_shape,
-        m.is_detr(),
-    )
 }
 
 /// Track `results` and its `loose` result with `tracker`, then composite the instance masks of

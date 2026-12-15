@@ -28,7 +28,6 @@ use crate::download::{default_images, download_image, try_download_model};
 use crate::error::{InferenceError, Result};
 use crate::inference::{InferenceConfig, Quantization};
 use crate::metadata::ModelMetadata;
-use crate::postprocessing::postprocess_with_head;
 use crate::preprocessing::{
     calculate_rect_size, image_to_array, preprocess_for_task, rgb_to_array, stride_imgsz,
 };
@@ -1160,31 +1159,21 @@ impl YOLOModel {
             usize,
             (Array3<u8>, &crate::preprocessing::PreprocessResult),
         )| {
-            let post = |config: &InferenceConfig, orig_img| {
-                let mut results = postprocess_with_head(
-                    Self::slice_batch_output(outputs, i),
-                    metadata.task,
-                    pre,
-                    config,
-                    Arc::clone(&metadata.names),
+            let (main, loose) = crate::postprocessing::postprocess_frame(
+                Self::slice_batch_output(outputs, i),
+                metadata,
+                pre,
+                config,
+                (
                     orig_img,
                     paths.get(i).cloned().unwrap_or_default(),
                     speed.clone(),
                     inference_shape,
-                    metadata.end2end,
-                    metadata.kpt_shape,
-                    metadata.is_detr(),
-                );
-                results.colors = Arc::clone(&metadata.colors);
-                results
-            };
-            let loose =
-                loose_iou.map(|iou| post(&config.clone().with_iou(iou), Array3::zeros((0, 0, 3))));
-            let mut main = post(config, orig_img);
-            if let Some(f) = features {
-                let (data, shape) = &Self::slice_batch_output(std::slice::from_ref(f), i)[0];
-                main.feats = crate::postprocessing::sample_features(data, shape, &main, pre);
-            }
+                ),
+                loose_iou,
+                features.map(|f| Self::slice_batch_output(std::slice::from_ref(f), i).remove(0)),
+                None,
+            );
             std::iter::once(main).chain(loose).collect()
         };
         // Each image decodes independently, so a multi-image batch fans out across cores while
