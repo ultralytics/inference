@@ -148,44 +148,60 @@ pub fn postprocess_with_head(
     )
 }
 
-/// Post-process for the browser without retaining a full-resolution mask per detection.
+/// Post-process one image's head `outputs` of a model with `metadata`.
 ///
-/// The `on_mask` callback receives the original-resolution mask and its
-/// `[x1, y1, x2, y2, confidence, class]` box in detection order; streamed masks
-/// are not stored in [`Results::masks`].
-#[cfg(target_arch = "wasm32")]
+/// Also returns the looser result `TrackTrack` recovers boxes from when `loose_iou` is set, and
+/// samples the boxes' features from `feature`, the finest `embed` map. Instance masks go to
+/// `on_mask` as they decode, without staying in [`Results::masks`], when it is given.
 #[must_use]
-#[allow(clippy::too_many_arguments, clippy::implicit_hasher)]
-pub fn postprocess_with_head_masks(
+#[allow(clippy::too_many_arguments)]
+pub fn postprocess_frame(
     outputs: Vec<(&[f32], Vec<usize>)>,
-    task: Task,
+    metadata: &crate::metadata::ModelMetadata,
     preprocess: &PreprocessResult,
     config: &InferenceConfig,
-    names: Arc<HashMap<usize, String>>,
-    orig_img: Array3<u8>,
-    path: String,
-    speed: Speed,
-    inference_shape: (u32, u32),
-    end2end: bool,
-    kpt_shape: Option<(usize, usize)>,
-    rtdetr: bool,
-    on_mask: &mut MaskSink<'_>,
-) -> Results {
-    postprocess_with_head_impl(
-        outputs,
-        task,
-        preprocess,
-        config,
-        names,
-        orig_img,
-        path,
-        speed,
-        inference_shape,
-        end2end,
-        kpt_shape,
-        rtdetr,
-        Some(on_mask),
-    )
+    (orig_img, path, speed, inference_shape): (Array3<u8>, String, Speed, (u32, u32)),
+    loose_iou: Option<f32>,
+    feature: Option<(&[f32], Vec<usize>)>,
+    on_mask: Option<&mut MaskSink<'_>>,
+) -> (Results, Option<Results>) {
+    let m = metadata;
+    let post = |outputs, config: &InferenceConfig, orig_img, path, speed, on_mask| {
+        let mut results = postprocess_with_head_impl(
+            outputs,
+            m.task,
+            preprocess,
+            config,
+            Arc::clone(&m.names),
+            orig_img,
+            path,
+            speed,
+            inference_shape,
+            m.end2end,
+            m.kpt_shape,
+            m.is_detr(),
+            on_mask,
+        );
+        results.colors = Arc::clone(&m.colors);
+        results
+    };
+    let loose = loose_iou.map(|iou| {
+        let config = config.clone().with_iou(iou);
+        let empty = Array3::zeros((0, 0, 3));
+        post(
+            outputs.clone(),
+            &config,
+            empty,
+            String::new(),
+            Speed::default(),
+            None,
+        )
+    });
+    let mut main = post(outputs, config, orig_img, path, speed, on_mask);
+    if let Some((data, shape)) = feature {
+        main.feats = sample_features(data, &shape, &main, preprocess);
+    }
+    (main, loose)
 }
 
 #[allow(clippy::too_many_arguments)]
