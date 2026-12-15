@@ -259,10 +259,11 @@ impl YOLOModel {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let model = Self::load_with_config(path, InferenceConfig::default())?;
         #[cfg(feature = "track")]
-        let model = Self {
-            track_conf: Some(InferenceConfig::DEFAULT_TRACK_CONF),
-            ..model
-        };
+        let mut model = model;
+        #[cfg(feature = "track")]
+        {
+            model.track_conf = Some(InferenceConfig::DEFAULT_TRACK_CONF);
+        }
         Ok(model)
     }
 
