@@ -18,6 +18,17 @@ pub use rayon::prelude::{
 #[cfg(target_arch = "wasm32")]
 pub use shim::{IntoParallelIterator, ParallelIterator, ParallelSliceMut};
 
+/// `f` of every item, inline for a single item without waking the thread pool, and across the
+/// cores otherwise.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn map_each<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync + Send) -> Vec<U> {
+    if items.len() == 1 {
+        items.into_iter().map(f).collect()
+    } else {
+        items.into_par_iter().map(f).collect()
+    }
+}
+
 /// Sequential stand-ins for the small slice of the rayon prelude used by the
 /// shared pipeline. Each method delegates to the equivalent `std` iterator, so
 /// behavior is identical (just single-threaded).

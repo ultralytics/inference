@@ -19,9 +19,7 @@ use ort::session::Session;
 use ort::value::TensorElementType;
 use ort::value::TensorRef;
 use ort::value::ValueType;
-use rayon::iter::{
-    IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
-};
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
 use crate::download::{default_images, download_image, try_download_model};
@@ -1176,23 +1174,8 @@ impl YOLOModel {
             );
             std::iter::once(main).chain(loose).collect()
         };
-        // Each image decodes independently, so a multi-image batch fans out across cores while
-        // a single image runs inline without waking the thread pool.
-        let batch_results = if image_arrays.len() == 1 {
-            image_arrays
-                .into_iter()
-                .zip(preprocessed)
-                .enumerate()
-                .map(decode_one)
-                .collect()
-        } else {
-            image_arrays
-                .into_par_iter()
-                .zip(preprocessed)
-                .enumerate()
-                .map(decode_one)
-                .collect()
-        };
+        let images = image_arrays.into_iter().zip(preprocessed).enumerate();
+        let batch_results = crate::parallel::map_each(images.collect(), decode_one);
         Self::apply_postprocess_time(batch_results, start_postprocess)
     }
 
@@ -1993,11 +1976,7 @@ impl YOLOModel {
         let convert_unusual = |image: &DynamicImage| {
             (image.as_rgb8().is_none() && image.as_rgba8().is_none()).then(|| image.to_rgb8())
         };
-        let converted: Vec<Option<image::RgbImage>> = if images.len() == 1 {
-            vec![convert_unusual(images[0])]
-        } else {
-            images.par_iter().map(|i| convert_unusual(i)).collect()
-        };
+        let converted = crate::parallel::map_each(images.to_vec(), convert_unusual);
         let geoms = {
             let views: Vec<(&[u8], (u32, u32), u32)> = images
                 .iter()
@@ -2061,11 +2040,7 @@ impl YOLOModel {
             let copy_one = |(image, conv): (&&DynamicImage, &Option<image::RgbImage>)| {
                 conv.is_none().then(|| image.to_rgb8())
             };
-            if images.len() == 1 {
-                vec![copy_one((&images[0], &converted[0]))]
-            } else {
-                images.par_iter().zip(&converted).map(copy_one).collect()
-            }
+            crate::parallel::map_each(images.iter().zip(&converted).collect(), copy_one)
         };
         let overlap_copy = images.len() > 1 || copy_bytes >= 4 * 1024 * 1024;
         let mut copied_rgb = if overlap_copy {
@@ -2294,12 +2269,10 @@ impl YOLOModel {
                 (pre, Some(rgb.into_rgb8()))
             }
         };
-        let (preprocessed_results, owned_rgbs): (Vec<_>, Vec<_>) = if images.len() == 1 {
-            let (pre, rgb) = prep_one(images[0]);
-            (vec![pre], vec![rgb])
-        } else {
-            images.par_iter().map(|i| prep_one(i)).unzip()
-        };
+        let (preprocessed_results, owned_rgbs): (Vec<_>, Vec<_>) =
+            crate::parallel::map_each(images.to_vec(), prep_one)
+                .into_iter()
+                .unzip();
         #[allow(clippy::cast_precision_loss)]
         let preprocess_time =
             start_preprocess.elapsed().as_secs_f64() * 1000.0 / images.len() as f64;
@@ -2307,18 +2280,8 @@ impl YOLOModel {
         let to_array = |(image, rgb): (&&DynamicImage, Option<image::RgbImage>)| {
             rgb.map_or_else(|| image_to_array(image), rgb_to_array)
         };
-        let image_arrays: Vec<Array3<u8>> = if images.len() == 1 {
-            vec![to_array((
-                &images[0],
-                owned_rgbs.into_iter().next().flatten(),
-            ))]
-        } else {
-            images
-                .par_iter()
-                .zip(rayon::iter::IntoParallelIterator::into_par_iter(owned_rgbs))
-                .map(to_array)
-                .collect()
-        };
+        let image_arrays =
+            crate::parallel::map_each(images.iter().zip(owned_rgbs).collect(), to_array);
         // Every image of a batch ran at the tensor shape the model was fed.
         let tensor_shape = preprocessed_results[0].tensor.shape();
         let inference_shape = (tensor_shape[2] as u32, tensor_shape[3] as u32);
