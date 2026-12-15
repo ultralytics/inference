@@ -60,8 +60,8 @@ macro_rules! bind_compute_stream {
 
 /// The engine that runs a loaded model.
 enum Backend {
-    /// ONNX Runtime session for `.onnx` files.
-    Ort(Session),
+    /// ONNX Runtime session for `.onnx` files, taken only when the model drops.
+    Ort(Option<Session>),
     /// Native `OpenVINO` IR model for `.xml` files. The `Mutex` keeps the model `Sync`; it is
     /// only reached through `&mut self`, so it never blocks.
     #[cfg(feature = "openvino-native")]
@@ -73,7 +73,7 @@ impl Backend {
     #[allow(clippy::missing_const_for_fn)]
     fn ort(&self) -> &Session {
         match self {
-            Self::Ort(session) => session,
+            Self::Ort(session) => session.as_ref().expect("live until the model drops"),
             #[cfg(feature = "openvino-native")]
             Self::OpenVino(_) => unreachable!("an OpenVINO model has no ONNX Runtime session"),
         }
@@ -82,7 +82,7 @@ impl Backend {
     #[allow(clippy::missing_const_for_fn)]
     fn ort_mut(&mut self) -> &mut Session {
         match self {
-            Self::Ort(session) => session,
+            Self::Ort(session) => session.as_mut().expect("live until the model drops"),
             #[cfg(feature = "openvino-native")]
             Self::OpenVino(_) => unreachable!("an OpenVINO model has no ONNX Runtime session"),
         }
@@ -148,6 +148,18 @@ fn gpu_work() -> std::sync::RwLockReadGuard<'static, ()> {
     GPU_WORK
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Free the GPU session and buffers in their order outside a CUDA graph capture in another
+/// thread, which freeing device memory would break.
+#[cfg(feature = "cuda-preprocess")]
+impl Drop for YOLOModel {
+    fn drop(&mut self) {
+        let _gpu = gpu_work();
+        (self.graph_io, self.cuda_input) = (None, None);
+        self.backend = Backend::Ort(None);
+        self.cuda_preprocessor = None;
+    }
 }
 
 /// YOLO model for inference.
@@ -757,7 +769,7 @@ impl YOLOModel {
         };
 
         let mut model = Self {
-            backend: Backend::Ort(session),
+            backend: Backend::Ort(Some(session)),
             metadata,
             input_name,
             output_names,
@@ -1373,7 +1385,7 @@ impl YOLOModel {
     /// [`Self::fixed_batch`] of whichever engine runs this model.
     fn model_fixed_batch(&self) -> Option<usize> {
         match &self.backend {
-            Backend::Ort(session) => Self::fixed_batch(session),
+            Backend::Ort(_) => Self::fixed_batch(self.backend.ort()),
             #[cfg(feature = "openvino-native")]
             Backend::OpenVino(ov) => Self::pinned_batch(
                 ov.lock()
@@ -1429,8 +1441,8 @@ impl YOLOModel {
             .unwrap_or_else(|| self.config.batch.unwrap_or(1));
 
         let warmup_result = match &mut self.backend {
-            Backend::Ort(session) => Self::run_warmup(
-                session,
+            Backend::Ort(_) => Self::run_warmup(
+                self.backend.ort_mut(),
                 &self.input_name,
                 self.fp16_input,
                 target_size,
