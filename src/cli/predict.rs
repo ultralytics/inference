@@ -239,7 +239,6 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     #[cfg(feature = "visualize")]
     let mut viewer: Option<Viewer> = None;
 
-    // Initialize ResultSaver if saving is enabled
     #[cfg(feature = "annotate")]
     let mut result_saver = save_dir
         .as_ref()
