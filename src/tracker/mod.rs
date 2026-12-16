@@ -438,10 +438,9 @@ impl Tracker {
     #[must_use]
     pub fn loose_iou(&self, metadata: &ModelMetadata) -> Option<f32> {
         let nms = !metadata.end2end && !metadata.is_detr();
-        match self.config.tracker_type {
-            TrackerType::TrackTrack if nms && metadata.task == Task::Obb => Some(0.95),
-            TrackerType::TrackTrack if nms && metadata.task == Task::Detect => Some(0.95),
-            TrackerType::UltralyticsTracker if nms && metadata.task == Task::Detect => Some(1.0),
+        match (self.config.tracker_type, metadata.task) {
+            (TrackerType::TrackTrack, Task::Detect | Task::Obb) if nms => Some(0.95),
+            (TrackerType::UltralyticsTracker, Task::Detect) if nms => Some(1.0),
             _ => None,
         }
     }

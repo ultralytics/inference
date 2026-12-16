@@ -1216,23 +1216,10 @@ mod tests {
     #[test]
     fn test_weak_box_at_the_old_place_does_not_take_a_fast_track_id() {
         let mut t = UltralyticsTracker::new();
-        let mut frame = |boxes: &[[f32; 4]], conf: &[f32]| {
-            let label = vec![0.0; boxes.len()];
-            let limits = (0.1, 0.55, 10.0);
-            t.update(
-                (boxes, conf, &label),
-                (640, 640),
-                &IDENTITY,
-                1.0 / 30.0,
-                limits,
-                None,
-                None,
-            )
-        };
         let old = [200.0, 175.0, 328.0, 431.0];
         let mut previous = Vec::new();
         for _ in 0..10 {
-            previous = frame(&[old], &[0.9]);
+            previous = step(&mut t, &[old], &[0.9]);
         }
         // The track moved on, with a duplicate next to it, and a faint box stayed behind.
         let moved = [
@@ -1240,7 +1227,7 @@ mod tests {
             [318.0, 175.0, 446.0, 431.0],
             old,
         ];
-        let hits = frame(&moved, &[0.9, 0.8, 0.08]);
+        let hits = step(&mut t, &moved, &[0.9, 0.8, 0.08]);
         let shown: Vec<_> = hits.iter().map(|h| (h.id, h.idx)).collect();
         assert_eq!(shown, vec![(previous[0].id, Some(0))]);
     }
