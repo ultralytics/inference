@@ -395,7 +395,7 @@ YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并�
 | 视频       | `video.mp4`                     | 视频文件                                  |
 | 摄像头     | `0`,`1`                         | 摄像头索引（0 为默认）                    |
 | URL        | `https://example.com/image.jpg` | 远程图片 URL                              |
-| 流         | `rtsp://example.com/stream`     | RTSP、RTMP 或 HTTP 视频流（`video` 特性） |
+| 流         | `rtsp://example.com/stream`     | RTSP(S)、RTMP(S)、UDP、RTP 或 HTTP 视频流（`video` 特性） |
 
 支持的图片格式：`.bmp`、`.dng`、`.gif`、`.jp2`、`.jpeg`、`.jpg`、`.mpo`、`.png`、`.tif`、`.tiff` 和 `.webp`。
 
