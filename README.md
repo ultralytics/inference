@@ -308,6 +308,8 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ul
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
 `ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
 `model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+On detection models that run NMS outside the graph, `ultralytics-tracker` can also give a recently seen ID back the box
+that NMS removed under an overlapping neighbor, as Ultralytics does. Tiled inference skips this.
 
 `ultralytics-tracker` matches by motion alone, and also by detector appearance when the model was exported with `embed=1`
 (`ultralytics>=8.4.234`), which appends the finest Detect feature map as the last output. ONNX and OpenVINO IR models are supported:

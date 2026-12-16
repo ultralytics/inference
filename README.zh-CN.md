@@ -302,7 +302,7 @@ ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
-`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`（`ultralytics-tracker` 不会）。`gmc_method` 支持 `sparseOptFlow` 和 `none`。
+`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`（`ultralytics-tracker` 不会）。`gmc_method` 支持 `sparseOptFlow` 和 `none`。在图外运行 NMS 的检测模型上，`ultralytics-tracker` 还会像 Ultralytics 一样，把被重叠的相邻框经 NMS 移除的框还给最近出现过的 ID。分块推理不使用此功能。
 
 `ultralytics-tracker` 默认仅按运动匹配；模型以 `embed=1` 导出（`ultralytics>=8.4.234`）时，还会按检测器外观匹配，`embed=1` 会把最细的 Detect 特征图追加为最后一个输出。支持 ONNX 和 OpenVINO IR 模型：
 
