@@ -378,9 +378,11 @@ impl Tracker {
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let (reid, still) = (self.reid.take(), self.still);
-        let (classes, nms) = (self.ultralytics.classes.take(), self.ultralytics.nms);
+        let ut = &mut self.ultralytics;
+        let (classes, nms, conf) = (ut.classes.take(), ut.nms, ut.conf);
         *self = Self::with_reid(self.config.clone(), reid);
-        (self.still, self.ultralytics.classes, self.ultralytics.nms) = (still, classes, nms);
+        let ut = &mut self.ultralytics;
+        (self.still, ut.classes, ut.nms, ut.conf) = (still, classes, nms, conf);
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
@@ -416,7 +418,9 @@ impl Tracker {
         let features =
             ultralytics && self.config.with_reid && metadata.embed > 0 && config.tile.is_none();
         let detect = ultralytics && metadata.task == Task::Detect;
-        if detect && !self.still && config.confidence_threshold <= self.config.track_low_thresh {
+        // The scene is measured below `conf`, which still decides which boxes start or show tracks.
+        self.ultralytics.conf = f64::from(config.confidence_threshold);
+        if detect && !self.still {
             config.confidence_threshold =
                 (config.confidence_threshold).min(ultralytics_tracker::RECOVERY_FLOOR);
         }
@@ -587,9 +591,9 @@ impl Tracker {
             return Some(idx);
         }
         let boxes = xyxy_rows(result);
-        let all = loose.filter(|l| l.len() > rows.len()).map(|l| {
-            let b = l.boxes.as_ref().expect("a detection result has boxes");
-            (xyxy_rows(l), b.conf().to_vec(), b.cls().to_vec())
+        let all = loose.and_then(|l| {
+            let b = l.boxes.as_ref()?;
+            Some((xyxy_rows(l), b.conf().to_vec(), b.cls().to_vec()))
         });
         let conf: Vec<f32> = rows.iter().map(|r| r.2).collect();
         let cls: Vec<f32> = rows.iter().map(|r| r.3).collect();
@@ -771,7 +775,9 @@ mod tests {
             (config.confidence_threshold, features)
         };
         assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.065).abs() < 1e-6);
-        assert!((conf(&mut tracker, 0.25, &metadata, None).0 - 0.25).abs() < 1e-6);
+        // A higher `conf` still decides which boxes start or show tracks.
+        assert!((conf(&mut tracker, 0.25, &metadata, None).0 - 0.065).abs() < 1e-6);
+        assert!((tracker.ultralytics.conf - 0.25).abs() < 1e-6);
         assert!(conf(&mut tracker, 0.1, &metadata, None).1);
         // Tiles and models without features take them too, without sampling features.
         let tiled = conf(&mut tracker, 0.1, &metadata, Some(2));

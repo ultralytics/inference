@@ -131,7 +131,7 @@ struct Ut {
     confidence: f64,
     /// Seconds of the latest frame that showed the identity, `-inf` before the first.
     reported: f64,
-    /// The evidence for showing the identity, gathered in seconds, in `[0, 1]`.
+    /// The fading evidence for showing the identity.
     evidence: f64,
     /// The appearance of the latest trusted observation, once there is one.
     app: Option<App>,
@@ -255,14 +255,16 @@ impl Ut {
     }
 
     /// The box `m` of a shown observation scoring `score`, pulled toward the filtered box by at
-    /// most the box's own size on each axis.
-    fn smooth(&self, m: [f64; 4], score: f64) -> [f32; 4] {
+    /// most the box's own size on each axis, more for a slender box when frames are far apart.
+    fn smooth(&self, m: [f64; 4], score: f64, sc: &Scene) -> [f32; 4] {
         let span = [m[2] - m[0], m[3] - m[1]];
         let p = corners(&self.state);
-        let w = (1.0 - score).powf(0.75);
+        let slender = (span[1] / (span[0] * 2.0).max(1.0)).min(1.0);
+        let fragile = slender * sc.elapsed * (1.0 - sc.slow);
+        let w = ((1.0 - score).powf(0.8) + 0.45 * fragile * fragile).min(0.9);
         [0, 1, 2, 3].map(|k| {
-            let estimate = p[k].clamp(m[k] - span[k % 2], m[k] + span[k % 2]);
-            ((1.0 - w) * m[k] + w * estimate) as f32
+            let error = (p[k] - m[k]).clamp(-span[k % 2], span[k % 2]);
+            (m[k] + w * error) as f32
         })
     }
 }
@@ -321,14 +323,38 @@ impl Det {
     }
 }
 
+/// How crowded a frame is, from every detection before the classes to track are picked.
+struct Scene {
+    /// How spread out the frames are in time: past 0.1 s and past 0.2 s.
+    elapsed: f64,
+    slow: f64,
+    /// The squared confidences of each class and of all of them.
+    votes: Vec<f64>,
+    mass: f64,
+    /// How far the detections fall short of the confidence that starts a track.
+    weak_mass: f64,
+    clutter: f64,
+    cluttered: f64,
+    /// The spread of the sizes of each class around its typical size.
+    dispersion: Vec<f64>,
+}
+
+/// Whether a detection can start a track and what its track gains from it.
+struct Birth {
+    start: bool,
+    evidence: f64,
+    dense: f64,
+    cost: f64,
+    pressure: f64,
+    relief: f64,
+}
+
 /// The tracker state of one video.
 #[derive(Debug, Clone)]
 pub(super) struct UltralyticsTracker {
     tracks: Vec<Ut>,
     next_id: u64,
     time: f64,
-    /// The fading share of weak detections in a frame.
-    clutter: f64,
     /// How crowded the frame is with confident detections, in `[0, 1]`.
     density: f64,
     /// The running mean and between-object variance of the features of the scene.
@@ -337,6 +363,8 @@ pub(super) struct UltralyticsTracker {
     pub(super) classes: Option<(Vec<usize>, usize)>,
     /// The NMS `IoU` and `max_det`, when tracks can take back boxes that NMS dropped.
     pub(super) nms: Option<(f64, usize)>,
+    /// The detector confidence a box must pass to start or show a track.
+    pub(super) conf: f64,
 }
 
 impl UltralyticsTracker {
@@ -349,11 +377,11 @@ impl UltralyticsTracker {
             tracks: Vec::new(),
             next_id: 1,
             time: 0.0,
-            clutter: 0.30,
             density: 0.0,
             scene: None,
             classes: None,
             nms: None,
+            conf: 0.0,
         }
     }
 
@@ -468,8 +496,7 @@ impl UltralyticsTracker {
     }
 
     /// Match the detections to the tracks, `-1` for none.
-    #[allow(clippy::too_many_lines)]
-    fn associate(&self, dets: &[Det], shape: (usize, usize), low_thresh: f64) -> Vec<i64> {
+    fn associate(&self, dets: &[Det], low_thresh: f64) -> Vec<i64> {
         let (overlap, mut score, gate) = self.geometry(dets);
         let (n, m) = score.dim();
         // A detection that several tracks gate, or a track that missed the last frame.
@@ -478,34 +505,15 @@ impl UltralyticsTracker {
             .collect();
         let ambiguous = |i: usize, j: usize| crowded[j] || self.tracks[i].missed > 0;
         self.appearance(dets, &overlap, &gate, &ambiguous, &mut score);
-        self.rank_known(dets, &gate, &mut score);
-        let (h, w) = (shape.0 as f64, shape.1 as f64);
+        let density = self.density;
         for (i, t) in self.tracks.iter().enumerate() {
-            let age = self.time - t.last;
-            // Penalize a match to a track that was moving out of view.
-            if t.missed > 0 && age > 0.12 {
-                let a = corners(&t.anchor);
-                let margin = [a[0], a[1], w - a[2], h - a[3]];
-                let dir = [t.state[0] - t.anchor[0], t.state[1] - t.anchor[1]];
-                let e = extent(&t.state);
-                let scale = [0, 1, 0, 1].map(|k| e[k].max(1.0));
-                let outward = [-dir[0], -dir[1], dir[0], dir[1]];
-                let strength = (0..4)
-                    .map(|k| {
-                        (outward[k] / (0.5 * scale[k])).clamp(0.0, 1.0)
-                            * (1.0 - margin[k] / (0.3 * scale[k])).clamp(0.0, 1.0)
-                    })
-                    .fold(0.0, f64::max);
-                let cost = 0.1 * strength * (1.0 - (-(age - 0.12) / 0.25).exp());
-                score.row_mut(i).mapv_inplace(|s| s - cost);
-            }
-            let discount = (-age * 0.15).exp();
+            let discount = (-(self.time - t.last) * (0.15 + 0.2 * density)).exp();
             for (j, d) in dets.iter().enumerate() {
                 let s = &mut score[[i, j]];
                 *s = if gate[[i, j]] {
-                    *s * discount - 0.25 * (0.6 - d.conf).max(0.0)
+                    *s * discount - (0.25 + 0.1 * density) * (0.6 - d.conf).max(0.0)
                 } else {
-                    -1.0
+                    0.0
                 };
             }
         }
@@ -514,8 +522,6 @@ impl UltralyticsTracker {
             // Prefer motion along the last observed heading, less after a gap or at low speed.
             let v = [0, 1].map(|k| t.velocity[k] / e[k]);
             let reliable = (-(self.time - t.last) / 0.6).exp();
-            let a = corners(&t.anchor);
-            let edge = [a[0].min(w - a[2]), a[1].min(h - a[3])];
             for (j, d) in dets.iter().enumerate() {
                 if !ambiguous(i, j) || score[[i, j]] <= 0.14 {
                     continue;
@@ -523,74 +529,50 @@ impl UltralyticsTracker {
                 let u = [0, 1].map(|k| (d.state[k] - t.anchor[k]) / e[k]);
                 let norm = ((dot(&v, &v) + 0.16) * (dot(&u, &u) + 0.0625)).sqrt();
                 score[[i, j]] += 0.22 * reliable * (1.0 - overlap[[i, j]]) * dot(&v, &u) / norm;
-                // A clipped box near an image edge often overlaps a larger neighbor entering.
-                let gain = (0..2)
-                    .filter(|&k| edge[k] < 0.05 * e[k])
-                    .map(|k| (d.size[k] / t.anchor[2 + k].exp() - 1.15).max(0.0))
-                    .fold(0.0, f64::max);
-                score[[i, j]] *= (-2.0 * gain).exp();
             }
         }
-        // Competing tracks and detections both have to prefer a crowded match. In sparse scenes,
-        // favor recent observations with high confidence. Tentative tracks weigh less until shown.
-        let density = self.density;
-        let recent: Vec<f64> = (self.tracks.iter())
-            .map(|t| (t.reported - self.time).exp())
-            .collect();
-        for (i, t) in self.tracks.iter().enumerate() {
-            let missed = f64::from(u8::from(t.missed > 0));
-            let bias =
-                (0.08 + 0.20 * (0.65 - t.confidence).max(0.0)) * missed * (1.0 - 0.65 * recent[i]);
-            for (j, d) in dets.iter().enumerate() {
-                let s = &mut score[[i, j]];
-                *s -= density * bias.min(0.8 * (*s - 0.20).max(0.0));
-                *s *= 1.0 - density * 0.25 * (0.70 - d.conf).max(0.0);
-            }
-        }
-        let best_track: Vec<f64> = (0..m)
-            .map(|j| score.column(j).fold(0.20_f64, |a, &s| a.max(s)))
-            .collect();
-        let best_det: Vec<f64> = (0..n)
-            .map(|i| score.row(i).fold(f64::NEG_INFINITY, |a, &s| a.max(s)))
-            .collect();
+        // Prefer recent, confident matches. Tracks not yet shown can still take the observations
+        // left over.
         let weak: Vec<bool> = dets.iter().map(|d| d.conf < low_thresh).collect();
         let mut reward = Array2::from_shape_fn((n, m), |(i, j)| {
-            let (t, d, s) = (&self.tracks[i], &dets[j], score[[i, j]]);
-            let s =
-                s * (1.0 - density * (1.0 - (s.max(0.0) / best_track[j].max(best_det[i])).sqrt()));
+            let (t, d) = (&self.tracks[i], &dets[j]);
+            let recent = (t.reported - self.time).exp();
             let priority = if t.established() {
-                1.0 + 0.5 * density * recent[i] * t.confidence
+                (0.5 + 0.5 * recent) * (1.0 + t.confidence)
             } else {
-                0.1
+                0.12
             };
-            let mut r = (s - 0.20).max(0.0) * priority;
-            if density < 1.0 {
-                let trust = (0.5 + 0.5 * recent[i]) * (1.0 + t.confidence);
-                r *= 1.0 + (1.0 - density) * (trust * (1.0 + d.conf) - 1.0);
-            }
+            let missed = f64::from(u8::from(t.missed > 0));
+            let r = (score[[i, j]] - 0.20 + 0.07 * recent - 0.04 * density * missed).max(0.0);
             // A faint observation can update the motion of an established identity, but cannot
             // start or show a track.
             let known = t.established() && self.time - t.trusted <= 0.25 && t.peak >= 0.75;
             if weak[j] && !(known && overlap[[i, j]] >= 0.30) {
-                r = 0.0;
+                0.0
+            } else {
+                r * priority * (1.0 + d.conf)
             }
-            r
         });
         let mut matched = vec![-1_i64; m];
         // Match the trusted detections first; only the tracks left can take the weaker ones.
         for faint in [false, true] {
             let cols: Vec<usize> = (0..m).filter(|&j| weak[j] == faint).collect();
-            let top = (cols.iter())
-                .flat_map(|&j| reward.column(j).to_vec())
-                .fold(0.0, f64::max);
+            let rows: Vec<usize> = (0..n)
+                .filter(|&i| cols.iter().any(|&j| reward[[i, j]] > 0.0))
+                .collect();
+            let top = (rows.iter())
+                .flat_map(|&i| cols.iter().map(move |&j| [i, j]))
+                .fold(0.0, |a, ij| f64::max(a, reward[ij]));
             if top <= 0.0 {
                 continue;
             }
-            let local = Array2::from_shape_fn((n, cols.len()), |(i, b)| reward[[i, cols[b]]] / top);
-            for (i, b) in maximize(&local) {
-                if local[[i, b]] > 0.0 {
-                    matched[cols[b]] = i as i64;
-                    reward.row_mut(i).fill(0.0);
+            let local = Array2::from_shape_fn((rows.len(), cols.len()), |(a, b)| {
+                reward[[rows[a], cols[b]]] / top
+            });
+            for (a, b) in maximize(&local) {
+                if local[[a, b]] > 0.0 {
+                    matched[cols[b]] = rows[a] as i64;
+                    reward.row_mut(rows[a]).fill(0.0);
                 }
             }
         }
@@ -598,7 +580,8 @@ impl UltralyticsTracker {
     }
 
     /// Add the appearance gain to the score of every gated pair of a known track that is
-    /// `ambiguous` and has geometric support.
+    /// `ambiguous` and has geometric support, then discount the per-point descriptor matches of
+    /// every gated known pair against the best of its detection and of its track.
     fn appearance(
         &self,
         dets: &[Det],
@@ -613,15 +596,8 @@ impl UltralyticsTracker {
         let dim = background.len();
         let d = dim as f64;
         let scene: Vec<f64> = between.iter().map(|b| b.max(0.08 / d)).collect();
-        let other: Vec<Vec<f64>> = dets
-            .iter()
-            .map(|det| {
-                (0..dim)
-                    .map(|c| ((det.feat[c] - background[c]).powi(2) / (3.0 * scene[c])).ln_1p())
-                    .collect()
-            })
-            .collect();
         let mut evidence = vec![0.0; dim];
+        let mut known = Vec::new();
         for (i, t) in self.tracks.iter().enumerate() {
             let Some(app) = &t.app else { continue };
             let grown = 1.0 + self.time - app.time;
@@ -629,13 +605,18 @@ impl UltralyticsTracker {
                 .map(|c| (app.var[c].max(0.06 / d) * grown).max(0.08 * scene[c]))
                 .collect();
             for (j, det) in dets.iter().enumerate() {
-                if !gate[[i, j]] || !ambiguous(i, j) || score[[i, j]] < 0.2 {
+                if !gate[[i, j]] {
+                    continue;
+                }
+                known.push((i, j, dot(&app.full, &det.full)));
+                if !ambiguous(i, j) || score[[i, j]] < 0.2 {
                     continue;
                 }
                 let scale = (1.0 - overlap[[i, j]]).max(0.3);
                 for c in 0..dim {
-                    let same = ((det.feat[c] - app.mean[c]).powi(2) / (3.0 * var[c])).ln_1p();
-                    evidence[c] = 0.5 * (scene[c] / var[c]).ln() + 2.0 * (other[j][c] - same);
+                    let other = 3.0 * scene[c] + (det.feat[c] - background[c]).powi(2);
+                    let same = 3.0 * var[c] + (det.feat[c] - app.mean[c]).powi(2);
+                    evidence[c] = 2.0 * (other / same).ln() + 1.5 * (var[c] / scene[c]).ln();
                 }
                 let mean = |part: &[f64]| part.iter().sum::<f64>() / part.len() as f64;
                 let total = det.quad.map_or_else(
@@ -649,25 +630,16 @@ impl UltralyticsTracker {
                 score[[i, j]] += 0.4 * ((0.5 + total).clamp(0.0, 1.0) - 0.3) * scale;
             }
         }
-    }
-
-    /// Discount the weaker per-point descriptor matches of the known tracks that gate a detection
-    /// against the strongest of them.
-    fn rank_known(&self, dets: &[Det], gate: &Array2<bool>, score: &mut Array2<f64>) {
-        for (j, d) in dets.iter().enumerate() {
-            let known: Vec<(usize, f64)> = (0..self.tracks.len())
-                .filter(|&i| gate[[i, j]])
-                .filter_map(|i| {
-                    let app = self.tracks[i].app.as_ref()?;
-                    Some((i, dot(&app.full, &d.full)))
-                })
-                .collect();
-            if known.len() >= 2 {
-                let best = known.iter().map(|k| k.1).fold(f64::NEG_INFINITY, f64::max);
-                for (i, dot) in known {
-                    score[[i, j]] += 0.25 * (dot - best);
-                }
-            }
+        let (mut high, mut peak) = (
+            vec![-1.0_f64; dets.len()],
+            vec![-1.0_f64; self.tracks.len()],
+        );
+        for &(i, j, cos) in &known {
+            high[j] = high[j].max(cos);
+            peak[i] = peak[i].max(cos);
+        }
+        for (i, j, cos) in known {
+            score[[i, j]] += 0.55 * (cos - high[j].max(peak[i]));
         }
     }
 
@@ -802,65 +774,72 @@ impl UltralyticsTracker {
         }
     }
 
-    /// How much evidence each detection needs to start a track, from its size against the other
-    /// objects of its class `group` in view, and how far behind them it looks. Also measures how
-    /// crowded the frame is.
-    fn birth_prior(
-        &mut self,
-        dets: &[Det],
-        (group, groups): (&[usize], usize),
+    /// Whether detection `d` of class `g` can start a track, the evidence it adds to its track,
+    /// and how dense the scene is, how much support it needs and how much the crowd relieves that.
+    /// `follow` is how reliably the track it matched moves.
+    fn birth(
+        &self,
+        sc: &Scene,
+        (d, g, ratio, follow): (&Det, usize, f64, f64),
         shape: (usize, usize),
-        dt: f64,
-        (seed, crowd, clean, sensitivity): (f64, f64, f64, f64),
-    ) -> Vec<(f64, f64)> {
-        let image = ((shape.0 * shape.1) as f64).sqrt();
-        let scale: Vec<f64> = (dets.iter())
-            .map(|d| d.size[1].min((d.size[0] * d.size[1]).sqrt()) / image)
-            .collect();
-        // Use high-confidence boxes to estimate the typical size of each class in this frame.
-        let weights: Vec<f64> = dets.iter().map(|d| d.conf * d.conf).collect();
-        let total: f64 = weights.iter().sum();
-        self.density = (total / 24.0).powi(2).min(1.0);
-        let per_class = |f: &dyn Fn(usize) -> f64| {
-            let mut sum = vec![0.0; groups];
-            for (j, &g) in group.iter().enumerate() {
-                sum[g] += f(j);
-            }
-            sum
-        };
-        let mass = per_class(&|j| weights[j]);
-        let portion = |j: usize| weights[j] / mass[group[j]].max(0.001);
-        let typical = per_class(&|j| portion(j) * scale[j]);
-        let ratio = |j: usize| scale[j] / typical[group[j]].max(0.001);
-        let spread = per_class(&|j| portion(j) * (ratio(j) - 1.0).powi(2));
-        // At a low frame rate, motion and scale carry less evidence against a new observation.
-        let slow = (dt / 0.14).powi(4).min(1.0);
-        (dets.iter().enumerate())
-            .map(|(j, d)| {
-                let g = group[j];
-                let (mass, typical, spread, ratio) = (mass[g], typical[g], spread[g], ratio(j));
-                let purity = (mass / total.max(0.001)).powi(2);
-                let coherence = (-(spread / 0.3).powi(2)).exp();
-                let focus = coherence * (mass / 12.0).min(1.0) * (typical / 0.10).powi(4).min(1.0);
-                // Discount small background objects when one class dominates at a steady scale.
-                let small = focus
-                    * (1.0 - slow)
-                    * purity
-                    * (1.0 - ratio / (1.0 + spread)).max(0.0).powf(1.4);
-                let same = coherence * (-(typical / 0.25).powi(4) - (ratio - 1.0).powi(2)).exp();
-                let agreement = mass.min(1.0);
-                let context = agreement * slow.max(crowd).max(same);
-                let distance = agreement
-                    * (d.size[1] / d.size[0]).min(1.0)
-                    * (0.90 - ratio).max(0.0)
-                    * (1.0 - context);
-                let relief = clean.max(context) * (1.0 - 0.5 * clean);
-                let risk = 2.5 * small * (1.0 - 0.5 * clean * purity)
-                    + (0.6 * distance * (1.0 - relief)).min(0.2);
-                let prior = seed - (seed - 0.25).max(0.0) * relief + risk * sensitivity;
-                (prior, distance)
-            })
-            .collect()
+        (seed, dt): (f64, f64),
+    ) -> Birth {
+        let (elapsed, slow, mass, clutter, cluttered) =
+            (sc.elapsed, sc.slow, sc.mass, sc.clutter, sc.cluttered);
+        let area = d.size[0] * d.size[1] / (shape.0 * shape.1) as f64;
+        let strength = sc.votes[g];
+        let relative = strength / mass;
+        let population = (mass / 5.0).min(1.0).powi(2);
+        let dense = population * (-(clutter / 0.27).powi(4)).exp();
+        let aspect = (0.6 * d.size[1] / d.size[0]).min(1.0);
+        let support = ((mass - strength) / 3.0).min(1.0);
+        let risk =
+            (1.0 - slow) * elapsed * aspect.powi(2) * support * (sc.weak_mass / 4.0).min(1.0)
+                + 0.35 * slow * relative * aspect * (1.0 - cluttered);
+        let peers = (strength / 3.0).min(1.0);
+        let view = (0.66 * elapsed).max(peers * support) * (area / 0.0018).min(1.0).powi(2);
+        let scale = (-(sc.dispersion[g] / 0.16).powi(2)).exp();
+        let shared = peers * relative * (mass - strength).min(1.0);
+        // Many weak boxes or similarly sized peers can signal an occluded crowd.
+        let crowded = cluttered * scale.powi(2).max((strength / 35.0).min(1.0));
+        let pressure = ((shared * scale * (1.0 - slow)).max(crowded) * aspect.powi(2))
+            .max(elapsed * (sc.weak_mass / 35.0).min(1.0) * aspect.powi(2))
+            .max(0.3 * peers * relative * (1.0 - scale) * (1.0 - self.density));
+        let lag = ((dt / INNOVATION_TIME - 1.0).max(0.0) * 2.0).min(1.0);
+        let view = (view * (1.0 - 0.5 * slow)).max(slow * (1.0 - 0.7 * relative * aspect));
+        let relief = pressure.max(view).max(0.5 * dense);
+        let small = (1.0 - ratio * ratio).max(0.0);
+        let focus = 0.22 * (1.0 + small - follow) * population * (clutter / 0.41).min(1.0).powi(4);
+        let calibrated = d.conf * (1.0 + cluttered * (3.5 * clutter - 1.0).max(0.0));
+        // At low frame rates, a large, wide box needs more support when its class is rare.
+        let cost = 1.8
+            * slow.powi(2)
+            * (1.0 - peers)
+            * (1.0 - relative)
+            * (1.0 - aspect.powi(4))
+            * (area / 0.012).min(1.0)
+            + 0.6 * risk
+            + 0.18 * lag * support * aspect.powi(2)
+            + relative.powi(2) * (1.0 - slow) * (1.0 - pressure) * (focus + cluttered * small);
+        let pivot = (seed - 0.15).min(0.4) + cost - 0.26 * relief
+            + 0.14 * (1.0 - follow) * relative.powi(2) * (1.0 - relief);
+        // Limit the evidence a stationary background detection can gain from a crowd.
+        let margin = (calibrated - pivot).min(
+            d.conf - 0.3 * (1.0 - small)
+                + follow.powi(2)
+                + 0.3 * self.density.powi(4)
+                + 0.3 * elapsed.powi(2),
+        );
+        let discount = 0.3 * relief * (1.0 - 0.6 * cluttered);
+        let threshold = seed - discount.min((seed - 0.2).min(0.85 * (1.0 - seed)).max(0.0));
+        Birth {
+            start: calibrated >= f64::from(threshold as f32),
+            evidence: -0.5 * (-dt.min(0.16) / 0.5).exp_m1() * margin.clamp(-0.5, 0.5),
+            dense,
+            cost,
+            pressure,
+            relief,
+        }
     }
 
     /// The recently shown tracks among `waiting` that NMS took a box from, with that box: a
@@ -872,7 +851,7 @@ impl UltralyticsTracker {
         dets: &[Det],
         (boxes, conf, cls): Candidates<'_>,
         (nms_iou, max_det): (f64, usize),
-        (shown, low_thresh): (usize, f64),
+        (shown, cutoff): (usize, f64),
     ) -> Vec<(usize, Det)> {
         let count = preds.len();
         let recent =
@@ -884,10 +863,7 @@ impl UltralyticsTracker {
             return Vec::new();
         }
         let raw: Vec<Det> = (0..conf.len())
-            .filter(|&r| {
-                let b = boxes[r];
-                f64::from(conf[r]) > low_thresh.max(0.25) && b[2] > b[0] && b[3] > b[1]
-            })
+            .filter(|&r| f64::from(conf[r]) > cutoff.max(0.25))
             .map(|r| Det::new(boxes[r].map(f64::from), f64::from(conf[r]), cls[r] as i64))
             .collect();
         if raw.is_empty() {
@@ -939,7 +915,7 @@ impl UltralyticsTracker {
     ) -> Vec<Hit> {
         self.time += dt;
         let floor = low_thresh.min(f64::from(RECOVERY_FLOOR));
-        let idx: Vec<usize> = (0..conf.len())
+        let mut idx: Vec<usize> = (0..conf.len())
             .filter(|&i| {
                 let b = boxes[i];
                 f64::from(conf[i]) >= floor
@@ -948,6 +924,19 @@ impl UltralyticsTracker {
                     && b[3] > b[1]
             })
             .collect();
+        // With looser NMS, a weak duplicate can take the id of a fast target.
+        if candidates.is_some() && self.nms.is_some_and(|(iou, _)| iou > 0.5) && idx.len() > 1 {
+            let b = |i: usize| boxes[i].map(f64::from);
+            let duplicate = |i: usize| {
+                conf[i] < 0.43
+                    && idx.iter().any(|&o| {
+                        conf[o] > conf[i] + 0.08
+                            && label[o] as i64 == label[i] as i64
+                            && iou(&b(i), &b(o)) > 0.5
+                    })
+            };
+            idx = idx.iter().copied().filter(|&i| !duplicate(i)).collect();
+        }
         let mut dets: Vec<Det> = idx
             .iter()
             .map(|&i| {
@@ -969,41 +958,56 @@ impl UltralyticsTracker {
                 d
             })
             .collect();
-        // Measure clutter, object scale and appearance over every class before picking the ones
+        // Measure crowding, object scale and appearance over every class before picking the ones
         // to track.
         let seed = low_thresh.max(new_thresh);
-        let weak_mass: f64 = (dets.iter())
-            .map(|d| (1.0 - d.conf / seed.max(1e-8)).max(0.0))
-            .sum();
-        let clutter = (weak_mass + 0.3) / (dets.len() as f64 + 1.0);
-        self.clutter += -(-dt / 0.6).exp_m1() * (clutter - self.clutter);
-        let clean = (-(self.clutter / 0.22).powi(4)).exp();
-        let crowd = (weak_mass / 50.0).powi(4).min(1.0);
         let mut labels: Vec<i64> = dets.iter().map(|d| d.label).collect();
         labels.sort_unstable();
         labels.dedup();
         let mut group: Vec<usize> = (dets.iter())
             .map(|d| labels.binary_search(&d.label).unwrap_or_default())
             .collect();
-        let sensitivity = ((seed - 0.30) / 0.2).clamp(0.0, 1.0);
-        let mut prior = self.birth_prior(
-            &dets,
-            (&group, labels.len()),
-            shape,
-            dt,
-            (seed, crowd, clean, sensitivity),
-        );
-        let center: Option<Vec<f64>> = dets.first().filter(|d| !d.full.is_empty()).map(|d| {
-            let n = dets.len() as f64;
-            (0..d.full.len())
-                .map(|c| dets.iter().map(|o| o.full[c]).sum::<f64>() / n)
-                .collect()
-        });
+        let per_class = |f: &dyn Fn(usize) -> f64| {
+            let mut sum = vec![0.0; labels.len()];
+            for (j, &g) in group.iter().enumerate() {
+                sum[g] += f(j);
+            }
+            sum
+        };
+        let weight = |j: usize| dets[j].conf * dets[j].conf;
+        let votes = per_class(&weight);
+        let total: Vec<f64> = votes.iter().map(|v| v.max(0.001)).collect();
+        let image = (shape.0 * shape.1) as f64;
+        let span: Vec<f64> = (dets.iter())
+            .map(|d| (d.size[0] * d.size[1] / image).sqrt())
+            .collect();
+        let typical = per_class(&|j| weight(j) * span[j]);
+        let mut ratio: Vec<f64> = (0..dets.len())
+            .map(|j| span[j] / (typical[group[j]] / total[group[j]]).max(0.001))
+            .collect();
+        let dispersion = per_class(&|j| weight(j) * (ratio[j] - 1.0).powi(2));
+        let weak_mass: f64 = (dets.iter())
+            .map(|d| (1.0 - d.conf / seed.max(1e-8)).max(0.0))
+            .sum();
+        let cubes: f64 = dets.iter().map(|d| d.conf.powi(3)).sum();
+        // As frames get farther apart, rely less on dense neighborhoods and more on elapsed time.
+        let sc = Scene {
+            elapsed: (10.0 * dt).min(1.0).powi(3),
+            slow: (5.0 * dt).min(1.0).powi(3),
+            mass: votes.iter().sum::<f64>().max(0.001),
+            weak_mass,
+            clutter: (weak_mass + 0.3) / (dets.len() as f64 + 1.0),
+            cluttered: (weak_mass / (20.0 + 10.0 * cubes).min(50.0))
+                .min(1.0)
+                .powi(4),
+            dispersion: dispersion.iter().zip(&total).map(|(d, t)| d / t).collect(),
+            votes,
+        };
+        self.density = (sc.mass / 24.0).powi(2).min(1.0) * (1.0 - sc.elapsed);
         let scene: Vec<Vec<f64>> = (dets.iter())
             .filter(|d| d.conf >= low_thresh && !d.feat.is_empty())
             .map(|d| d.feat.clone())
             .collect();
-        let mut idx = idx;
         if let Some((c, max_det)) = &self.classes {
             // Every class is crowd evidence; only the requested ones are tracked, capped like NMS.
             let keep: Vec<usize> = (0..dets.len())
@@ -1013,7 +1017,7 @@ impl UltralyticsTracker {
             let mut all: Vec<Option<Det>> = dets.into_iter().map(Some).collect();
             dets = keep.iter().filter_map(|&j| all[j].take()).collect();
             idx = keep.iter().map(|&j| idx[j]).collect();
-            prior = keep.iter().map(|&j| prior[j]).collect();
+            ratio = keep.iter().map(|&j| ratio[j]).collect();
             group = keep.iter().map(|&j| group[j]).collect();
         }
         let time = self.time;
@@ -1038,29 +1042,44 @@ impl UltralyticsTracker {
                         d.quad = Some([l0 * l1, h0 * l1, l0 * h1, h0 * h1]);
                     }
                 }
-                matched = self.associate(&dets, shape, low_thresh);
+                matched = self.associate(&dets, low_thresh);
             }
             for t in &mut self.tracks {
                 t.missed += 1;
             }
         }
         self.observe_scene(&scene, dt);
+        // Reliable motion makes a small object less likely to be part of the background.
+        let births: Vec<Birth> = (dets.iter().enumerate())
+            .map(|(j, d)| {
+                let follow = usize::try_from(matched[j]).map_or(0.0, |k| {
+                    let t = &self.tracks[k];
+                    let power = t.velocity[0].powi(2) + t.velocity[1].powi(2);
+                    let noise = t.velocity_variance[0]
+                        + t.velocity_variance[1]
+                        + 0.4 * d.size[0] * d.size[1];
+                    (2.5 * (power / (power + noise)).sqrt()).min(1.0)
+                });
+                self.birth(&sc, (d, group[j], ratio[j], follow), shape, (seed, dt))
+            })
+            .collect();
         for (j, d) in dets.iter().enumerate() {
-            if matched[j] >= 0 {
-                self.update_match(matched[j] as usize, d, d.conf >= low_thresh, dt);
+            if let Ok(k) = usize::try_from(matched[j]) {
+                let reliable = d.conf >= low_thresh;
+                let t = &mut self.tracks[k];
+                t.evidence = (-(time - t.last) / 0.5).exp() * t.evidence
+                    + if reliable { births[j].evidence } else { 0.0 };
+                self.update_match(k, d, reliable, dt);
             }
         }
-        // Limit the adjustment to the configured prior, above all when a high score is asked for.
-        let lowest = seed - (seed - 0.2).max(0.0).min(0.85 * (1.0 - seed));
-        let relief = 0.32 * (weak_mass / 60.0).min(1.0);
+        let reportable = |d: &Det| d.conf >= low_thresh && d.conf as f32 > self.conf as f32;
         // A new track starts where no stronger or matched detection of its class overlaps it.
-        let births: Vec<usize> = (0..dets.len())
+        let born: Vec<usize> = (0..dets.len())
             .filter(|&j| {
                 let d = &dets[j];
-                let admission = seed.min(prior[j].0) - relief;
                 matched[j] == -1
-                    && d.conf >= low_thresh
-                    && d.conf as f32 >= lowest.max(admission) as f32
+                    && reportable(d)
+                    && births[j].start
                     && !dets.iter().enumerate().any(|(o, r)| {
                         r.label == d.label
                             && (matched[o] >= 0 || r.conf > d.conf)
@@ -1068,7 +1087,7 @@ impl UltralyticsTracker {
                     })
             })
             .collect();
-        for j in births {
+        for j in born {
             let d = &dets[j];
             let s = d.state;
             self.tracks.push(Ut {
@@ -1089,101 +1108,60 @@ impl UltralyticsTracker {
                 peak: d.conf,
                 confidence: d.conf,
                 reported: f64::NEG_INFINITY,
-                evidence: 0.0,
+                evidence: births[j].evidence,
                 app: (!d.feat.is_empty()).then(|| App::new(d, time)),
             });
             matched[j] = (self.tracks.len() - 1) as i64;
             self.next_id += 1;
         }
-        // The pooled features of the confident detections of each class, less the shared scene.
-        let reference: Option<Vec<Vec<f64>>> = center.as_ref().map(|center| {
-            let mut sum = vec![vec![0.0; center.len()]; labels.len()];
-            for (d, &g) in dets.iter().zip(&group).filter(|(d, _)| d.conf >= 0.55) {
-                for (s, (f, c)) in sum[g].iter_mut().zip(d.full.iter().zip(center)) {
-                    *s += d.conf * d.conf * (f - c);
-                }
-            }
-            sum
-        });
-        let confident: Vec<i64> = (self.tracks.iter())
-            .filter(|t| t.peak >= 0.8)
-            .map(|t| t.label)
-            .collect();
-        let strong = dets.iter().any(|d| d.conf >= 0.55);
+        let (elapsed, slow) = (sc.elapsed, sc.slow);
         let mut hits = Vec::new();
         for j in (0..dets.len()).filter(|&j| matched[j] >= 0) {
-            let d = &dets[j];
-            let (prior, distance) = prior[j];
-            let trusted = d.conf >= low_thresh;
+            let (d, b) = (&dets[j], &births[j]);
             let t = &mut self.tracks[matched[j] as usize];
-            // Compare the detection with confident examples of its class.
-            let mut supported = crowd.max(clean);
-            if strong && let (Some(center), Some(reference)) = (&center, &reference) {
-                let r = &reference[group[j]];
-                let sample: Vec<f64> = d.full.iter().zip(center).map(|(f, c)| f - c).collect();
-                let affinity =
-                    dot(r, &sample) / (dot(r, r).sqrt() * dot(&sample, &sample).sqrt()).max(0.001);
-                supported = supported.max((0.50 + affinity * 1.25).clamp(0.0, 1.0));
-            }
-            // Measure speed against both its uncertainty and the size of the object.
-            let power = t.velocity[0].powi(2) + t.velocity[1].powi(2);
-            let noise = t.velocity_variance[0] + t.velocity_variance[1];
-            let motion = power / (power + noise + 0.65 * d.size[0] * 0.65 * d.size[1])
-                * (1.0 - distance.min(1.0));
-            // Require more evidence in clutter while this class has no confident track.
-            let unsupported = if confident.contains(&d.label) {
-                0.0
-            } else {
-                ((0.8 - t.peak) / 0.1).clamp(0.0, 1.0) * sensitivity * (1.0 - crowd.max(clean))
-            };
-            let supported = motion.max(supported);
-            let recent = time - t.reported <= 0.50;
-            let minimum = f64::from(
-                seed.min((0.50 - 0.32 * supported).max(0.75 * clean * self.density)) as f32,
-            );
-            let minimum = minimum + unsupported * (seed - minimum);
-            // Gather evidence in seconds: a steady detection at the configured score always votes
-            // for showing the track.
-            let vote = if d.conf >= minimum {
-                1.0 + (1.0 - distance / 0.5).max(0.0) * (motion + 8.0 * (d.conf - minimum))
-            } else {
-                -1.0
-            };
-            let gained = if trusted { dt.min(0.5) * vote } else { 0.0 };
-            t.evidence = (t.evidence + gained).clamp(0.0, 1.0);
-            let exposure = t.evidence;
-            let confidence = t.confidence;
-            let error = [0, 1]
-                .map(|k| (d.state[k] - t.state[k]) / d.size[k])
-                .iter()
-                .map(|v| v * v)
-                .sum::<f64>()
-                .sqrt();
-            let quality = confidence + 0.15 * (t.peak - confidence) - 0.65 * error.min(0.40);
-            let ready = (t.hits >= 2
-                && (recent || confidence >= 0.62 || exposure >= 0.60 - 0.35 * motion))
-                || confidence >= seed.max(0.72 + dt);
-            let credible = (quality + 0.12 * f64::from(u8::from(recent))
-                >= prior + 0.5 * unsupported - 0.14 * exposure.max(supported)
-                || (exposure >= 0.9 && confidence >= seed))
-                && (recent || confidence >= minimum.min(prior));
-            if ready && credible && t.pending == 0 && trusted {
+            // Strong observations show at once; the others need repeated, consistent evidence.
+            let (score, confidence, peak) = (d.conf, t.confidence, t.peak);
+            let recent = f64::from(u8::from(time - t.reported < 0.5));
+            let fast = confidence >= seed.max(0.9 - 0.12 * b.dense);
+            let steady = f64::from(t.hits) * dt.min(0.1) >= 0.95;
+            let drop = (0.5 * (1.0 - elapsed) + (slow * b.cost).powi(2)) * (peak - confidence);
+            let sustained = steady && confidence >= seed + drop && score >= seed;
+            let strong = peak >= 0.75 && confidence + score > 1.15 + 0.45 * b.cost;
+            let gap = [0, 1].map(|k| (d.state[k] - t.state[k]) / d.size[k]);
+            let noise = dot(&gap, &gap).sqrt() * (1.0 - 0.65 * elapsed);
+            let ready = fast || t.hits >= 2;
+            let minimum = f64::from(seed.min(0.4 + 0.5 * b.cost - 0.32 * b.pressure) as f32);
+            let eligible =
+                confidence >= minimum - 0.14 * recent + 0.32 * noise || (steady && noise < 0.25);
+            let supported = t.evidence >= 0.055 * (1.0 - 0.8 * b.relief);
+            let retained = recent > 0.0
+                && score >= 0.21 - 0.1 * b.pressure
+                && confidence >= 0.46 - 0.38 * b.relief
+                && b.relief > 0.4;
+            let credible = fast
+                || sustained
+                || (retained && noise < 0.20)
+                || (eligible && (strong || supported));
+            let valid = reportable(d) && score as f32 >= seed.min(0.12) as f32;
+            if valid && ready && credible && t.pending == 0 {
                 t.reported = time;
                 hits.push(Hit {
                     idx: Some(idx[j]),
-                    xyxy: t.smooth(d.b, d.conf),
+                    xyxy: t.smooth(d.b, d.conf, &sc),
                     id: t.id,
                     score: conf[idx[j]],
                     cls: label[idx[j]],
                 });
             }
         }
+        // Search the boxes NMS dropped only in busy frames with tracks to take them.
         if let (Some(candidates), Some(nms)) = (candidates, self.nms)
             && count > 0
-            && !dets.is_empty()
+            && dets.len() >= 5
         {
+            let cutoff = low_thresh.max(f64::from(self.conf as f32));
             let (ids, mut found): (Vec<usize>, Vec<Det>) = self
-                .recover(&preds, &dets, candidates, nms, (hits.len(), low_thresh))
+                .recover(&preds, &dets, candidates, nms, (hits.len(), cutoff))
                 .into_iter()
                 .unzip();
             Self::visibility(&mut found, shape);
@@ -1194,7 +1172,7 @@ impl UltralyticsTracker {
                 t.reported = time;
                 hits.push(Hit {
                     idx: None,
-                    xyxy: t.smooth(c.b, c.conf),
+                    xyxy: t.smooth(c.b, c.conf, &sc),
                     id: t.id,
                     score: c.conf as f32,
                     cls: c.label as f32,
@@ -1283,7 +1261,8 @@ mod tests {
             );
             ids.push(hits.iter().map(|h| h.id).collect::<Vec<_>>());
         }
-        assert!(ids[0].is_empty() || ids[0].len() == 2);
+        // The stronger box shows on its first frame, the other once it is seen again.
+        assert_eq!(ids[0], [1], "{ids:?}");
         assert_eq!(ids[5], [1, 2], "{ids:?}");
         assert!(ids[2..].iter().all(|i| i == &[1, 2]), "{ids:?}");
     }
