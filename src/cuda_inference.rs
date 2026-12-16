@@ -29,8 +29,6 @@ use cudarc::driver::{
 };
 use cudarc::nvrtc::compile_ptx_with_opts;
 
-use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
-
 use crate::error::{InferenceError, Result};
 use crate::preprocessing::LetterboxGeometry;
 
@@ -310,16 +308,8 @@ impl CudaPreprocessor {
         let (dev_ptr, _record) = self.frame_dev.device_ptr(&self.stream);
         if let Some(host) = &mut self.frame_host {
             let staging = &mut host.as_mut_slice().map_err(err)?[..total_bytes];
-            if frames.len() > 1 && frames.iter().all(|(p, _, _)| p.len() == frames[0].0.len()) {
-                staging
-                    .par_chunks_mut(frames[0].0.len())
-                    .zip(frames)
-                    .for_each(|(dst_chunk, (src, _, _))| dst_chunk.copy_from_slice(src));
-            } else {
-                for (&(src, _, _), &off) in frames.iter().zip(offsets) {
-                    staging[off..off + src.len()].copy_from_slice(src);
-                }
-            }
+            let srcs: Vec<&[u8]> = frames.iter().map(|f| f.0).collect();
+            crate::parallel::copy_concat(staging, &srcs);
             unsafe {
                 cudarc::driver::result::memcpy_htod_async(dev_ptr, staging, self.stream.cu_stream())
             }

@@ -13,7 +13,6 @@ use openvino::{
     CompiledModel, Core, DeviceType, ElementType, InferRequest, PartialShape, RwPropertyKey, Shape,
     Tensor,
 };
-use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
 
 use crate::Device;
 use crate::error::{InferenceError, Result};
@@ -255,21 +254,7 @@ impl OvSession {
                 data.len()
             )));
         }
-        if slices.len() > 1
-            && let Some(first) = slices.first()
-            && slices.iter().all(|s| s.len() == first.len())
-            && !first.is_empty()
-        {
-            data.par_chunks_mut(first.len())
-                .zip(&slices)
-                .for_each(|(dst, src)| dst.copy_from_slice(src));
-        } else {
-            let mut filled = 0;
-            for src in slices {
-                data[filled..filled + src.len()].copy_from_slice(src);
-                filled += src.len();
-            }
-        }
+        crate::parallel::copy_concat(data, &slices);
         self.request.infer().map_err(run_err)?;
         (0..self.outputs)
             .map(|i| self.request.get_output_tensor_by_index(i).map_err(run_err))

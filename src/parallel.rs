@@ -2,8 +2,8 @@
 
 //! Parallelism abstraction shared by the preprocessing and postprocessing code.
 //!
-//! On native targets this module simply re-exports the [`rayon`] prelude, so the
-//! hot loops run across all available cores exactly as before. On
+//! On native targets this module re-exports the [`rayon`] prelude, so the hot loops run
+//! across all available cores, and adds a few native-only helpers. On
 //! `wasm32-unknown-unknown` there are no OS threads and `rayon` cannot be built,
 //! so the module instead provides drop-in sequential shims with the same method
 //! names (`into_par_iter`, `par_chunks_mut`, `for_each_with`). This lets the
@@ -26,6 +26,29 @@ pub fn map_each<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync + Sen
         items.into_iter().map(f).collect()
     } else {
         items.into_par_iter().map(f).collect()
+    }
+}
+
+/// Lay `srcs` end to end in `dst`, copying them in parallel when they all have the same length.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn copy_concat<T: Copy + Send + Sync>(dst: &mut [T], srcs: &[&[T]]) {
+    match srcs.first() {
+        Some(first)
+            if srcs.len() > 1
+                && !first.is_empty()
+                && srcs.iter().all(|s| s.len() == first.len()) =>
+        {
+            dst.par_chunks_mut(first.len())
+                .zip(srcs)
+                .for_each(|(d, s)| d.copy_from_slice(s));
+        }
+        _ => {
+            let mut at = 0;
+            for s in srcs {
+                dst[at..at + s.len()].copy_from_slice(s);
+                at += s.len();
+            }
+        }
     }
 }
 

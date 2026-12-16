@@ -13,14 +13,11 @@ use std::time::Instant;
 use half::f16;
 use image::{DynamicImage, GenericImageView};
 use ndarray::Array3;
-// `model` is native-only, so rayon is used directly rather than via `crate::parallel`
-// (which exists to give the wasm-shared pipeline sequential shims).
 use ort::session::Session;
 use ort::value::TensorElementType;
 use ort::value::TensorRef;
 use ort::value::ValueType;
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
-use rayon::slice::ParallelSliceMut;
 
 use crate::download::{default_images, download_image, try_download_model};
 use crate::error::{InferenceError, Result};
@@ -202,7 +199,7 @@ pub struct YOLOModel {
     /// Fast-path GPU preprocessor (`cuda-preprocess` feature only).
     ///
     /// Populated at load time when the user hasn't opted out and the device
-    /// is CUDA/TensorRT. When `Some`, [`Self::predict_image`] routes through
+    /// is CUDA/TensorRT. When `Some`, [`Self::predict_internal`] routes through
     /// a fused CUDA kernel + zero-copy device input. `None` means the
     /// standard CPU preprocess path runs.
     #[cfg(feature = "cuda-preprocess")]
@@ -748,7 +745,7 @@ impl YOLOModel {
         // The handle MUST be consumed (not dropped) once `with_compute_stream`
         // has been wired into the EPs above - dropping the last `Arc<CudaStream>`
         // would invalidate the raw pointer held by ORT. So if the stream was
-        // opened we always finalize the preprocessor; `predict_image`'s runtime gate
+        // opened we always finalize the preprocessor; `predict_internal`'s runtime gate
         // keeps it unused for Classify / fp16-input models.
         #[cfg(feature = "cuda-preprocess")]
         let cuda_preprocessor = if let Some(handle) = cuda_pre_stream {
@@ -1094,9 +1091,7 @@ impl YOLOModel {
             let per_image = first.len();
             let (_, c, h, w) = first.dim();
             let mut buf = vec![T::default(); per_image * arrays.len()];
-            buf.par_chunks_mut(per_image)
-                .zip(slices)
-                .for_each(|(dst, src)| dst.copy_from_slice(src));
+            crate::parallel::copy_concat(&mut buf, &slices);
             return ndarray::Array4::from_shape_vec((arrays.len(), c, h, w), buf).map_err(|e| {
                 InferenceError::InferenceError(format!("Failed to build {label} batch: {e}"))
             });
@@ -1680,23 +1675,6 @@ impl YOLOModel {
                 .pop()
                 .unwrap_or_default()
         };
-        Self::log_first_result(&results);
-        Ok(results)
-    }
-
-    /// Whether rectangular inference applies: requested in the config and supported by
-    /// the model. Fixed-shape models must letterbox to their own input size, and models that
-    /// stretch their input fill a square one, so neither leaves a rectangle to trim.
-    fn rect_enabled(&self) -> bool {
-        self.config.rect
-            && self.is_dynamic
-            && !self.metadata.scale_fill()
-            && self.metadata.task != Task::Classify
-    }
-
-    /// Log the standard `image 1/1 ...` verbose line for the first result (no-op when
-    /// empty), shared by both the CPU and cuda-preprocess arms of [`Self::predict_image`].
-    fn log_first_result(results: &[Results]) {
         if let Some(result) = results.first() {
             let shape = result.inference_shape();
             verbose!(
@@ -1708,6 +1686,17 @@ impl YOLOModel {
                 result.speed.inference.unwrap_or(0.0)
             );
         }
+        Ok(results)
+    }
+
+    /// Whether rectangular inference applies: requested in the config and supported by
+    /// the model. Fixed-shape models must letterbox to their own input size, and models that
+    /// stretch their input fill a square one, so neither leaves a rectangle to trim.
+    fn rect_enabled(&self) -> bool {
+        self.config.rect
+            && self.is_dynamic
+            && !self.metadata.scale_fill()
+            && self.metadata.task != Task::Classify
     }
 
     /// Memory descriptor on the preprocessor's GPU: device memory, or pinned host memory for

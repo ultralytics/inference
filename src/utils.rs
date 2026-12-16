@@ -289,7 +289,7 @@ pub fn nms_per_class(
 /// the threshold: the `ProbIoU` distance is at least `|d|^2 / (4 * trace)` of the summed
 /// covariances, and the overlap exceeds the threshold only when that distance is below
 /// `-ln(1 - (1 - iou_threshold)^2)`. The bound ignores the `1e-7` stabilizers in
-/// [`probiou_prepared`], which only matter for tiny or degenerate boxes, so pairs whose summed
+/// `probiou_prepared`, which only matter for tiny or degenerate boxes, so pairs whose summed
 /// covariance determinant is below 1 (boxes of about 2 px or less) and thresholds of 0.99 and
 /// above always take the full computation.
 ///
