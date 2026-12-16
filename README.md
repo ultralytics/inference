@@ -393,15 +393,15 @@ YOLOv8, YOLO11, and YOLO26 ONNX models in sizes **n / s / m / l / x** are suppor
 
 **Source Options:**
 
-| Source Type | Example Input                   | Description                                       |
-| ----------- | ------------------------------- | ------------------------------------------------- |
-| Image       | `image.jpg`                     | Single image file                                 |
-| Directory   | `images/`                       | Directory of images                               |
-| Glob        | `images/*.jpg`                  | Glob pattern for images                           |
-| Video       | `video.mp4`                     | Video file                                        |
-| Webcam      | `0`,`1`                         | Webcam index (0 = default webcam)                 |
-| URL         | `https://example.com/image.jpg` | Remote image URL                                  |
-| Stream      | `rtsp://example.com/stream`     | RTSP, RTMP or HTTP video stream (`video` feature) |
+| Source Type | Example Input                   | Description                                                       |
+| ----------- | ------------------------------- | ----------------------------------------------------------------- |
+| Image       | `image.jpg`                     | Single image file                                                 |
+| Directory   | `images/`                       | Directory of images                                               |
+| Glob        | `images/*.jpg`                  | Glob pattern for images                                           |
+| Video       | `video.mp4`                     | Video file                                                        |
+| Webcam      | `0`,`1`                         | Webcam index (0 = default webcam)                                 |
+| URL         | `https://example.com/image.jpg` | Remote image URL                                                  |
+| Stream      | `rtsp://example.com/stream`     | RTSP(S), RTMP(S), UDP, RTP or HTTP video stream (`video` feature) |
 
 Supported image formats: `.bmp`, `.dng`, `.gif`, `.jp2`, `.jpeg`, `.jpg`, `.mpo`, `.png`, `.tif`, `.tiff` and `.webp`.
 

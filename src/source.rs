@@ -139,7 +139,10 @@ impl From<&str> for Source {
         }
 
         // Check for streaming URLs
-        if s.starts_with("rtsp://") || s.starts_with("rtmp://") {
+        let streams = [
+            "rtsp://", "rtsps://", "rtmp://", "rtmps://", "udp://", "rtp://",
+        ];
+        if streams.iter().any(|p| s.starts_with(p)) {
             return Self::Stream(s.to_string());
         }
 
@@ -864,10 +867,15 @@ mod tests {
             Source::from("https://example.com/live/stream"),
             Source::Stream(_)
         ));
-        assert!(matches!(
-            Source::from("rtmp://example.com/live"),
-            Source::Stream(_)
-        ));
+        for url in [
+            "rtmp://example.com/live",
+            "rtsps://a/b",
+            "rtmps://a/b",
+            "udp://@:1234",
+            "rtp://a:5004",
+        ] {
+            assert!(matches!(Source::from(url), Source::Stream(_)), "{url}");
+        }
     }
 
     #[test]
