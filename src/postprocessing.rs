@@ -1836,43 +1836,41 @@ fn postprocess_depth(output: &[f32], shape: &[usize], mut results: Results) -> R
         return results;
     }
 
-    if lh == oh && lw == ow {
-        let map =
-            Array2::from_shape_vec((oh, ow), output[..oh * ow].to_vec()).expect("shape matches");
-        results.depth = Some(DepthMap::new(map, (oh as u32, ow as u32)));
-        return results;
-    }
-
-    // Source coordinate of destination index `d`: corners map to corners. A single-pixel
-    // destination axis samples the source origin.
-    let axis = |d: usize, dst: usize, src: usize| {
-        let pos = if dst > 1 {
-            d as f32 * (src - 1) as f32 / (dst - 1) as f32
-        } else {
-            0.0
+    let buf = if lh == oh && lw == ow {
+        output[..oh * ow].to_vec()
+    } else {
+        // Source coordinate of destination index `d`: corners map to corners. A single-pixel
+        // destination axis samples the source origin.
+        let axis = |d: usize, dst: usize, src: usize| {
+            let pos = if dst > 1 {
+                d as f32 * (src - 1) as f32 / (dst - 1) as f32
+            } else {
+                0.0
+            };
+            let i0 = (pos as usize).min(src - 1);
+            (i0, (i0 + 1).min(src - 1), pos - i0 as f32)
         };
-        let i0 = (pos as usize).min(src - 1);
-        (i0, (i0 + 1).min(src - 1), pos - i0 as f32)
-    };
-    let x_lut: Vec<_> = (0..ow).map(|dx| axis(dx, ow, lw)).collect();
+        let x_lut: Vec<_> = (0..ow).map(|dx| axis(dx, ow, lw)).collect();
 
-    // Resample every source row to the output width once, then blend neighboring rows: the
-    // scattered reads happen once per source row instead of twice per output pixel.
-    let mut wide = vec![0f32; lh * ow];
-    wide.par_chunks_mut(ow).enumerate().for_each(|(y, dst)| {
-        let src = &output[y * lw..][..lw];
-        for (cell, &(x0, x1, fx)) in dst.iter_mut().zip(&x_lut) {
-            *cell = src[x0].mul_add(1.0 - fx, src[x1] * fx);
-        }
-    });
-    let mut buf = vec![0f32; oh * ow];
-    buf.par_chunks_mut(ow).enumerate().for_each(|(dy, row)| {
-        let (y0, y1, fy) = axis(dy, oh, lh);
-        let (top, bottom) = (&wide[y0 * ow..][..ow], &wide[y1 * ow..][..ow]);
-        for ((cell, &t), &b) in row.iter_mut().zip(top).zip(bottom) {
-            *cell = t.mul_add(1.0 - fy, b * fy);
-        }
-    });
+        // Resample every source row to the output width once, then blend neighboring rows: the
+        // scattered reads happen once per source row instead of twice per output pixel.
+        let mut wide = vec![0f32; lh * ow];
+        wide.par_chunks_mut(ow).enumerate().for_each(|(y, dst)| {
+            let src = &output[y * lw..][..lw];
+            for (cell, &(x0, x1, fx)) in dst.iter_mut().zip(&x_lut) {
+                *cell = src[x0].mul_add(1.0 - fx, src[x1] * fx);
+            }
+        });
+        let mut buf = vec![0f32; oh * ow];
+        buf.par_chunks_mut(ow).enumerate().for_each(|(dy, row)| {
+            let (y0, y1, fy) = axis(dy, oh, lh);
+            let (top, bottom) = (&wide[y0 * ow..][..ow], &wide[y1 * ow..][..ow]);
+            for ((cell, &t), &b) in row.iter_mut().zip(top).zip(bottom) {
+                *cell = t.mul_add(1.0 - fy, b * fy);
+            }
+        });
+        buf
+    };
     let map = Array2::from_shape_vec((oh, ow), buf).expect("shape matches");
     results.depth = Some(DepthMap::new(map, (oh as u32, ow as u32)));
     results
