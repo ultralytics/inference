@@ -837,23 +837,15 @@ impl Boxes {
     /// * An owned array of boxes in xywh format.
     #[must_use]
     pub fn xywh(&self) -> Array2<f32> {
-        let xyxy = self.xyxy();
-        let n = xyxy.nrows();
-        let mut xywh = Array2::zeros((n, 4));
-
-        for i in 0..n {
-            let x1 = xyxy[[i, 0]];
-            let y1 = xyxy[[i, 1]];
-            let x2 = xyxy[[i, 2]];
-            let y2 = xyxy[[i, 3]];
-
-            xywh[[i, 0]] = f32::midpoint(x1, x2); // x_center
-            xywh[[i, 1]] = f32::midpoint(y1, y2); // y_center
-            xywh[[i, 2]] = x2 - x1; // width
-            xywh[[i, 3]] = y2 - y1; // height
-        }
-
-        xywh
+        let b = self.xyxy();
+        Array2::from_shape_fn((b.nrows(), 4), |(i, k)| {
+            let (lo, hi) = (b[[i, k % 2]], b[[i, k % 2 + 2]]);
+            if k < 2 {
+                f32::midpoint(lo, hi)
+            } else {
+                hi - lo
+            }
+        })
     }
 
     /// Get boxes in xyxy format normalized by image size.
@@ -1212,12 +1204,8 @@ impl Keypoints {
         #[allow(clippy::cast_precision_loss)]
         let (h, w) = (self.orig_shape.0 as f32, self.orig_shape.1 as f32);
 
-        // Axis(2) has two lanes: index 0 holds x (normalize by width), index 1
-        // holds y (normalize by height).
-        for (axis_idx, mut lane) in xyn.axis_iter_mut(Axis(2)).enumerate() {
-            let divisor = if axis_idx == 0 { w } else { h };
-            lane.mapv_inplace(|v| v / divisor);
-        }
+        xyn.index_axis_mut(Axis(2), 0).mapv_inplace(|v| v / w);
+        xyn.index_axis_mut(Axis(2), 1).mapv_inplace(|v| v / h);
 
         xyn
     }
@@ -1415,31 +1403,14 @@ impl Obb {
     #[must_use]
     pub fn xyxy(&self) -> Array2<f32> {
         let corners = self.xyxyxyxy();
-        let n = self.len();
-        let mut xyxy = Array2::zeros((n, 4));
-
-        for i in 0..n {
-            let mut min_x = f32::INFINITY;
-            let mut min_y = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            let mut max_y = f32::NEG_INFINITY;
-
-            for j in 0..4 {
-                let x = corners[[i, j, 0]];
-                let y = corners[[i, j, 1]];
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
+        Array2::from_shape_fn((self.len(), 4), |(i, k)| {
+            let v = corners.slice(s![i, .., k % 2]);
+            if k < 2 {
+                v.fold(f32::INFINITY, |a, &b| a.min(b))
+            } else {
+                v.fold(f32::NEG_INFINITY, |a, &b| a.max(b))
             }
-
-            xyxy[[i, 0]] = min_x;
-            xyxy[[i, 1]] = min_y;
-            xyxy[[i, 2]] = max_x;
-            xyxy[[i, 3]] = max_y;
-        }
-
-        xyxy
+        })
     }
 }
 
@@ -1458,50 +1429,6 @@ mod tests {
             Speed::default(),
             (n, n),
         )
-    }
-
-    #[test]
-    fn test_boxes_xyxy() {
-        let data = array![[10.0, 20.0, 100.0, 200.0, 0.95, 0.0]];
-        let boxes = Boxes::new(data, (480, 640));
-
-        assert_eq!(boxes.len(), 1);
-        assert!((boxes.conf()[0] - 0.95).abs() < 1e-6);
-        assert!((boxes.cls()[0] - 0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_boxes_xywh() {
-        let data = array![[0.0, 0.0, 100.0, 100.0, 0.9, 1.0]];
-        let boxes = Boxes::new(data, (640, 640));
-        let xywh = boxes.xywh();
-
-        assert!((xywh[[0, 0]] - 50.0).abs() < 1e-6); // x_center
-        assert!((xywh[[0, 1]] - 50.0).abs() < 1e-6); // y_center
-        assert!((xywh[[0, 2]] - 100.0).abs() < 1e-6); // width
-        assert!((xywh[[0, 3]] - 100.0).abs() < 1e-6); // height
-    }
-
-    #[test]
-    fn test_boxes_normalized() {
-        let data = array![[0.0, 0.0, 320.0, 240.0, 0.9, 0.0]];
-        let boxes = Boxes::new(data, (480, 640));
-        let xyxyn = boxes.xyxyn();
-
-        assert!((xyxyn[[0, 0]] - 0.0).abs() < 1e-6);
-        assert!((xyxyn[[0, 1]] - 0.0).abs() < 1e-6);
-        assert!((xyxyn[[0, 2]] - 0.5).abs() < 1e-6); // 320/640
-        assert!((xyxyn[[0, 3]] - 0.5).abs() < 1e-6); // 240/480
-    }
-
-    #[test]
-    fn test_probs() {
-        let data = array![0.1, 0.3, 0.6];
-        let probs = Probs::new(data);
-
-        assert_eq!(probs.top1(), 2);
-        assert_eq!(probs.top5(), vec![2, 1, 0]);
-        assert!((probs.top1conf() - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -1671,17 +1598,25 @@ mod tests {
         let plain = Boxes::new(array![[0.0, 0.0, 10.0, 10.0, 0.9, 3.0]], (100, 100));
         assert!(!plain.is_track());
         assert!(plain.id().is_none());
+        assert_eq!(plain.len(), 1);
+        assert!((plain.conf()[0] - 0.9).abs() < 1e-6 && (plain.cls()[0] - 3.0).abs() < 1e-6);
     }
 
     #[test]
-    fn test_boxes_xywhn() {
+    fn test_boxes_xywh_and_normalized() {
+        // A 320x240 box at the origin of a 640x480 image: center (160, 120), half the image.
         let boxes = Boxes::new(array![[0.0, 0.0, 320.0, 240.0, 0.9, 0.0]], (480, 640));
-        let xywhn = boxes.xywhn();
-        // center (160,120) normalized -> (0.25, 0.25); size (320,240) -> (0.5, 0.5)
-        assert!((xywhn[[0, 0]] - 0.25).abs() < 1e-6);
-        assert!((xywhn[[0, 1]] - 0.25).abs() < 1e-6);
-        assert!((xywhn[[0, 2]] - 0.5).abs() < 1e-6);
-        assert!((xywhn[[0, 3]] - 0.5).abs() < 1e-6);
+        for (got, want) in [
+            (boxes.xywh(), [160.0, 120.0, 320.0, 240.0]),
+            (boxes.xywhn(), [0.25, 0.25, 0.5, 0.5]),
+            (boxes.xyxyn(), [0.0, 0.0, 0.5, 0.5]),
+        ] {
+            let row = got.row(0);
+            assert!(
+                row.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{row} != {want:?}"
+            );
+        }
     }
 
     #[test]

@@ -400,11 +400,6 @@ impl BilinearVideoDecoder {
                     .ok()
                     .map(|()| frame_to_rgb_image(&mut self.scaler, &decoded));
             }
-
-            // Try to receive again after sending the packet
-            if self.decoder.receive_frame(&mut decoded).is_ok() {
-                return Some(frame_to_rgb_image(&mut self.scaler, &decoded));
-            }
         }
     }
 }

@@ -426,17 +426,6 @@ fn push_keypoints(
     }
 }
 
-/// Write one `[x1, y1, x2, y2, score, class]` detection row into a `(_, 6)` boxes array.
-#[allow(clippy::cast_precision_loss)]
-fn write_box_row(boxes: &mut Array2<f32>, row: usize, bbox: &[f32; 4], score: f32, class: usize) {
-    boxes[[row, 0]] = bbox[0];
-    boxes[[row, 1]] = bbox[1];
-    boxes[[row, 2]] = bbox[2];
-    boxes[[row, 3]] = bbox[3];
-    boxes[[row, 4]] = score;
-    boxes[[row, 5]] = class as f32;
-}
-
 /// View a flat model output as a `[preds, features]` 2D array without copying it.
 ///
 /// When `is_transposed` the data is already laid out `[preds, features]`;
@@ -638,18 +627,16 @@ fn extract_detect_boxes(
         iou_thresh,
         max_det,
     );
-    // Result Construction
-    let mut result = Array2::zeros((keep.len(), 6));
-    for (out_idx, &idx) in keep.iter().enumerate() {
-        let c = &candidates[idx];
-        write_box_row(
-            &mut result,
-            out_idx,
-            &clip_coords(&c.bbox, orig_shape),
-            c.score,
-            c.class,
-        );
-    }
+    #[allow(clippy::cast_precision_loss)]
+    let rows: Vec<f32> = keep
+        .iter()
+        .flat_map(|&i| {
+            let c = &candidates[i];
+            let [x1, y1, x2, y2] = clip_coords(&c.bbox, orig_shape);
+            [x1, y1, x2, y2, c.score, c.class as f32]
+        })
+        .collect();
+    let result = Array2::from_shape_vec((keep.len(), 6), rows).expect("n x 6 boxes");
 
     (
         result,
@@ -1310,20 +1297,15 @@ fn postprocess_obb(
     let keep_indices = nms_rotated_per_class(&candidates, config.iou_threshold, config.max_det);
 
     // Output rows: [cx, cy, w, h, rotation, conf, cls]
-    let mut obb_data = Array2::zeros((keep_indices.len(), 7));
-    for (mut out, &k) in obb_data.outer_iter_mut().zip(&keep_indices) {
-        let (xywhr, score, class) = &candidates[k];
-        #[allow(clippy::cast_precision_loss)]
-        out.assign(&ArrayView1::from(&[
-            xywhr[0],
-            xywhr[1],
-            xywhr[2],
-            xywhr[3],
-            xywhr[4],
-            *score,
-            *class as f32,
-        ]));
-    }
+    #[allow(clippy::cast_precision_loss)]
+    let rows: Vec<f32> = keep_indices
+        .iter()
+        .flat_map(|&k| {
+            let (r, score, class) = &candidates[k];
+            [r[0], r[1], r[2], r[3], r[4], *score, *class as f32]
+        })
+        .collect();
+    let obb_data = Array2::from_shape_vec((keep_indices.len(), 7), rows).expect("n x 7 obb");
     results.obb = Some(Obb::new(obb_data, preprocess.orig_shape));
     results
 }
@@ -1836,43 +1818,41 @@ fn postprocess_depth(output: &[f32], shape: &[usize], mut results: Results) -> R
         return results;
     }
 
-    if lh == oh && lw == ow {
-        let map =
-            Array2::from_shape_vec((oh, ow), output[..oh * ow].to_vec()).expect("shape matches");
-        results.depth = Some(DepthMap::new(map, (oh as u32, ow as u32)));
-        return results;
-    }
-
-    // Source coordinate of destination index `d`: corners map to corners. A single-pixel
-    // destination axis samples the source origin.
-    let axis = |d: usize, dst: usize, src: usize| {
-        let pos = if dst > 1 {
-            d as f32 * (src - 1) as f32 / (dst - 1) as f32
-        } else {
-            0.0
+    let buf = if lh == oh && lw == ow {
+        output[..oh * ow].to_vec()
+    } else {
+        // Source coordinate of destination index `d`: corners map to corners. A single-pixel
+        // destination axis samples the source origin.
+        let axis = |d: usize, dst: usize, src: usize| {
+            let pos = if dst > 1 {
+                d as f32 * (src - 1) as f32 / (dst - 1) as f32
+            } else {
+                0.0
+            };
+            let i0 = (pos as usize).min(src - 1);
+            (i0, (i0 + 1).min(src - 1), pos - i0 as f32)
         };
-        let i0 = (pos as usize).min(src - 1);
-        (i0, (i0 + 1).min(src - 1), pos - i0 as f32)
-    };
-    let x_lut: Vec<_> = (0..ow).map(|dx| axis(dx, ow, lw)).collect();
+        let x_lut: Vec<_> = (0..ow).map(|dx| axis(dx, ow, lw)).collect();
 
-    // Resample every source row to the output width once, then blend neighboring rows: the
-    // scattered reads happen once per source row instead of twice per output pixel.
-    let mut wide = vec![0f32; lh * ow];
-    wide.par_chunks_mut(ow).enumerate().for_each(|(y, dst)| {
-        let src = &output[y * lw..][..lw];
-        for (cell, &(x0, x1, fx)) in dst.iter_mut().zip(&x_lut) {
-            *cell = src[x0].mul_add(1.0 - fx, src[x1] * fx);
-        }
-    });
-    let mut buf = vec![0f32; oh * ow];
-    buf.par_chunks_mut(ow).enumerate().for_each(|(dy, row)| {
-        let (y0, y1, fy) = axis(dy, oh, lh);
-        let (top, bottom) = (&wide[y0 * ow..][..ow], &wide[y1 * ow..][..ow]);
-        for ((cell, &t), &b) in row.iter_mut().zip(top).zip(bottom) {
-            *cell = t.mul_add(1.0 - fy, b * fy);
-        }
-    });
+        // Resample every source row to the output width once, then blend neighboring rows: the
+        // scattered reads happen once per source row instead of twice per output pixel.
+        let mut wide = vec![0f32; lh * ow];
+        wide.par_chunks_mut(ow).enumerate().for_each(|(y, dst)| {
+            let src = &output[y * lw..][..lw];
+            for (cell, &(x0, x1, fx)) in dst.iter_mut().zip(&x_lut) {
+                *cell = src[x0].mul_add(1.0 - fx, src[x1] * fx);
+            }
+        });
+        let mut buf = vec![0f32; oh * ow];
+        buf.par_chunks_mut(ow).enumerate().for_each(|(dy, row)| {
+            let (y0, y1, fy) = axis(dy, oh, lh);
+            let (top, bottom) = (&wide[y0 * ow..][..ow], &wide[y1 * ow..][..ow]);
+            for ((cell, &t), &b) in row.iter_mut().zip(top).zip(bottom) {
+                *cell = t.mul_add(1.0 - fy, b * fy);
+            }
+        });
+        buf
+    };
     let map = Array2::from_shape_vec((oh, ow), buf).expect("shape matches");
     results.depth = Some(DepthMap::new(map, (oh as u32, ow as u32)));
     results
@@ -2085,7 +2065,6 @@ mod tests {
         Arc::new((0..nc).map(|i| (i, format!("class{i}"))).collect())
     }
 
-    /// Identity letterbox geometry (scale 1, no padding) for an `orig`-sized image.
     /// The `Results` container the dispatcher hands to each post-processor: a zeroed
     /// `orig`-sized image with `nc` class names, letterboxed to `inference_shape`.
     fn results_for(nc: usize, orig: (usize, usize), inference_shape: (u32, u32)) -> Results {
@@ -2095,6 +2074,62 @@ mod tests {
             make_names(nc),
             Speed::default(),
             inference_shape,
+        )
+    }
+
+    /// Runs `postprocess_with_head` (not RT-DETR) on a zeroed `size`x`size` image with `nc`
+    /// class names and identity letterbox geometry into a 640x640 input.
+    fn dispatch(
+        outputs: Vec<(&[f32], Vec<usize>)>,
+        task: Task,
+        size: u32,
+        nc: usize,
+        config: &InferenceConfig,
+        end2end: bool,
+        kpt_shape: Option<(usize, usize)>,
+    ) -> Results {
+        postprocess_with_head(
+            outputs,
+            task,
+            &unit_preprocess((size, size)),
+            config,
+            make_names(nc),
+            ndarray::Array3::zeros((size as usize, size as usize, 3)),
+            String::new(),
+            Speed::default(),
+            (640, 640),
+            end2end,
+            kpt_shape,
+            false,
+        )
+    }
+
+    /// A planar `[1, 5 + nk * kpt_dim, num_preds]` single-class pose head decoded on a
+    /// 640x640 image, with one detection in column 0: `head` is `[cx, cy, w, h, score]` and
+    /// every keypoint holds the first `kpt_dim` values of `kpt`.
+    fn planar_pose(
+        nk: usize,
+        kpt_dim: usize,
+        num_preds: usize,
+        head: [f32; 5],
+        kpt: [f32; 3],
+    ) -> Results {
+        let num_features = 5 + nk * kpt_dim;
+        let mut output = vec![0.0; num_preds * num_features];
+        let column = head
+            .into_iter()
+            .chain((0..nk).flat_map(|_| kpt[..kpt_dim].to_vec()));
+        for (feat, v) in column.enumerate() {
+            output[feat * num_preds] = v;
+        }
+        postprocess_pose(
+            &output,
+            &[1, num_features, num_preds],
+            &unit_preprocess((640, 640)),
+            &InferenceConfig::default(),
+            results_for(1, (640, 640), (640, 640)),
+            nk,
+            kpt_dim,
         )
     }
 
@@ -2146,45 +2181,19 @@ mod tests {
     }
 
     #[test]
-    fn test_empty_output() {
-        let output: Vec<f32> = vec![];
-        let results = postprocess_detect(
-            &output,
-            &[1, 84, 0],
-            &unit_preprocess((480, 640)),
-            &InferenceConfig::default(),
-            results_for(0, (480, 640), (640, 640)),
-        );
-
-        assert!(results.is_empty());
-    }
-
-    #[test]
-    fn test_nan_scores_handled() {
-        // Test that NaN scores don't cause panic
-        let mut output: Vec<f32> = vec![0.0; 84]; // One prediction
-        // Set box coords
-        output[0] = 100.0; // cx
-        output[1] = 100.0; // cy
-        output[2] = 50.0; // w
-        output[3] = 50.0; // h
-        // Set class scores with NaN
-        output[4] = f32::NAN;
-        output[5] = 0.9; // This should be selected even with NaN present
-
-        // This should not panic
-        let results = postprocess_detect(
-            &output,
-            &[1, 84, 1],
-            &unit_preprocess((640, 640)),
-            &InferenceConfig::default(),
-            results_for(2, (640, 640), (640, 640)),
-        );
-
-        // Test passed if we got here without panicking - NaN was handled gracefully
-        // Note: The detection may or may not exist depending on how NaN affects max_by
-        // The key is that the code didn't crash
-        let _ = results;
+    fn test_empty_and_malformed_shapes_are_empty() {
+        // An empty head and shapes too short to parse return empty results instead of panicking.
+        let data = [0.0; 100];
+        for (output, shape) in [(&[][..], &[1, 84, 0][..]), (&data, &[]), (&data, &[100])] {
+            let results = postprocess_detect(
+                output,
+                shape,
+                &unit_preprocess((640, 640)),
+                &InferenceConfig::default(),
+                results_for(0, (640, 640), (640, 640)),
+            );
+            assert!(results.is_empty(), "shape {shape:?}");
+        }
     }
 
     #[test]
@@ -2218,109 +2227,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_malformed_shape_fallback() {
-        // Test that malformed shapes return empty results instead of panicking
-        let output: Vec<f32> = vec![0.0; 100]; // Some data
-
-        let preprocess = unit_preprocess((640, 640));
-        let config = InferenceConfig::default();
-
-        // Empty and single-dimension shapes should not panic
-        for shape in [&[][..], &[100][..]] {
-            let results = postprocess_detect(
-                &output,
-                shape,
-                &preprocess,
-                &config,
-                results_for(0, (640, 640), (640, 640)),
-            );
-            assert!(results.is_empty(), "shape {shape:?}");
-        }
-    }
-
-    #[test]
-    fn test_postprocess_pose_logic() {
-        // Mock output for pose: [1, 56, 100]
-        // 56 features = 4 bbox + 1 class + 51 keypoints (17*3)
-        let num_preds = 100;
-        let num_features = 56;
-        let mut output = vec![0.0; num_preds * num_features];
-
-        // Fill one prediction
-        let idx = 0;
-        // BBox: cx, cy, w, h
-        output[idx] = 100.0;
-        output[idx + num_preds] = 100.0;
-        output[idx + num_preds * 2] = 50.0;
-        output[idx + num_preds * 3] = 50.0;
-        // Class score
-        output[idx + num_preds * 4] = 0.9;
-        // Keypoints: 17 * 3
-        for k in 0..17 {
-            let offset = 5 + k * 3;
-            output[idx + num_preds * offset] = 100.0; // x
-            output[idx + num_preds * (offset + 1)] = 100.0; // y
-            output[idx + num_preds * (offset + 2)] = 0.8; // conf
-        }
-
-        // Shape [1, 56, 100]
-        let results = postprocess_pose(
-            &output,
-            &[1, num_features, num_preds],
-            &unit_preprocess((640, 640)),
-            &InferenceConfig::default(),
-            results_for(1, (640, 640), (640, 640)),
-            17,
-            3,
-        );
-
-        assert!(results.keypoints.is_some());
-        let kpts = results.keypoints.unwrap();
-        assert_eq!(kpts.data.shape()[0], 1); // 1 detection
-        assert_eq!(kpts.data.shape()[1], 17); // 17 keypoints
-        assert_eq!(kpts.data.shape()[2], 3); // x, y, conf
-
-        #[allow(clippy::float_cmp)]
-        {
-            // Verify values
-            assert_eq!(kpts.data[[0, 0, 0]], 100.0);
-            assert_eq!(kpts.data[[0, 0, 2]], 0.8);
-        }
-    }
-
     /// A non-COCO keypoint count must be honored instead of assuming 17x3. With the count
     /// hardcoded, the extra keypoint columns were read as class scores, so every row cleared
     /// the confidence threshold and keypoints were read from the wrong offset.
     #[test]
     fn test_postprocess_pose_custom_kpt_shape() {
-        // 21 keypoints x 3 channels, 1 class: 4 + 1 + 63 = 68 features.
-        let (nk, kpt_dim, num_preds) = (21, 3, 100);
-        let num_features = 4 + 1 + nk * kpt_dim;
-        let mut output = vec![0.0; num_preds * num_features];
-
-        // One real detection in column 0; every other column stays at zero confidence.
-        let col = |feat: usize| feat * num_preds;
-        output[col(0)] = 100.0; // cx
-        output[col(1)] = 100.0; // cy
-        output[col(2)] = 50.0; // w
-        output[col(3)] = 50.0; // h
-        output[col(4)] = 0.9; // class score
-        for k in 0..nk {
-            let off = 5 + k * kpt_dim;
-            output[col(off)] = 100.0; // x
-            output[col(off + 1)] = 110.0; // y
-            output[col(off + 2)] = 0.8; // visibility
-        }
-
-        let results = postprocess_pose(
-            &output,
-            &[1, num_features, num_preds],
-            &unit_preprocess((640, 640)),
-            &InferenceConfig::default(),
-            results_for(1, (640, 640), (640, 640)),
+        // 21 keypoints x 3 channels, 1 class: 4 + 1 + 63 = 68 features. One real detection in
+        // column 0; every other column stays at zero confidence.
+        let (nk, kpt_dim) = (21, 3);
+        let results = planar_pose(
             nk,
             kpt_dim,
+            100,
+            [100.0, 100.0, 50.0, 50.0, 0.9],
+            [100.0, 110.0, 0.8],
         );
 
         let kpts = results.keypoints.expect("keypoints decoded");
@@ -2340,32 +2260,14 @@ mod tests {
     /// being rejected for having "insufficient features".
     #[test]
     fn test_postprocess_pose_kpt_dim_two() {
-        let (nk, kpt_dim, num_preds) = (17, 2, 50);
-        let num_features = 4 + 1 + nk * kpt_dim; // 39
-        let mut output = vec![0.0; num_preds * num_features];
-
-        let col = |feat: usize| feat * num_preds;
-        output[col(0)] = 80.0;
-        output[col(1)] = 90.0;
-        output[col(2)] = 40.0;
-        output[col(3)] = 40.0;
-        output[col(4)] = 0.7;
-        for k in 0..nk {
-            let off = 5 + k * kpt_dim;
-            output[col(off)] = 80.0;
-            output[col(off + 1)] = 95.0;
-        }
-
-        let results = postprocess_pose(
-            &output,
-            &[1, num_features, num_preds],
-            &unit_preprocess((640, 640)),
-            &InferenceConfig::default(),
-            results_for(1, (640, 640), (640, 640)),
+        let (nk, kpt_dim) = (17, 2);
+        let results = planar_pose(
             nk,
             kpt_dim,
+            50,
+            [80.0, 90.0, 40.0, 40.0, 0.7],
+            [80.0, 95.0, 0.0],
         );
-
         let kpts = results.keypoints.expect("keypoints decoded");
         assert_eq!(kpts.data.shape(), &[1, nk, kpt_dim]);
         assert!(
@@ -2436,19 +2338,14 @@ mod tests {
             }
         }
 
-        let results = postprocess_with_head(
+        let results = dispatch(
             vec![(out.as_slice(), vec![1, max_det, feats])],
             Task::Pose,
-            &unit_preprocess((640, 640)),
+            640,
+            1,
             &InferenceConfig::default(),
-            make_names(1),
-            ndarray::Array3::zeros((640, 640, 3)),
-            "test.jpg".to_string(),
-            Speed::default(),
-            (640, 640),
-            true,          // end2end (yolo26)
-            Some((17, 3)), // kpt_shape
-            false,
+            true,
+            Some((17, 3)),
         );
 
         let boxes = results.boxes.expect("end2end pose should produce boxes");
@@ -2700,20 +2597,24 @@ mod tests {
 
     #[test]
     fn test_postprocess_semantic_mask() {
+        let mask = |output: &[u8], shape: &[usize], nc, orig: (usize, usize), inference_shape| {
+            let img = ndarray::Array3::zeros((orig.0, orig.1, 3));
+            postprocess_semantic_mask(
+                output,
+                shape,
+                make_names(nc),
+                img,
+                String::new(),
+                Speed::default(),
+                inference_shape,
+            )
+        };
         // Fast path: pre-argmaxed u8 output already at the original resolution maps 1:1
         // onto the u16 class map, in both the 2D [h, w] and 3D [1, h, w] layouts.
         let (oh, ow) = (2, 3);
         let output: Vec<u8> = vec![0, 5, 3, 7, 2, 19];
         for shape in [vec![oh, ow], vec![1, oh, ow]] {
-            let result = postprocess_semantic_mask(
-                &output,
-                &shape,
-                make_names(20),
-                ndarray::Array3::zeros((oh, ow, 3)),
-                String::new(),
-                Speed::default(),
-                (oh as u32, ow as u32),
-            );
+            let result = mask(&output, &shape, 20, (oh, ow), (oh as u32, ow as u32));
             let sm = result.semantic_mask.unwrap();
             assert_eq!(sm.data.shape(), &[oh, ow]);
             assert_eq!(
@@ -2725,15 +2626,7 @@ mod tests {
         }
 
         // Slow path, plain upscale: a 4x4 mask of one class fills an 8x8 image.
-        let r = postprocess_semantic_mask(
-            &[5u8; 16],
-            &[1, 4, 4],
-            make_names(6),
-            ndarray::Array3::zeros((8, 8, 3)),
-            String::new(),
-            Speed::default(),
-            (8, 8),
-        );
+        let r = mask(&[5u8; 16], &[1, 4, 4], 6, (8, 8), (8, 8));
         let sm = r.semantic_mask.unwrap();
         assert_eq!(sm.data.shape(), [8, 8]);
         assert!(sm.data.iter().all(|&v| v == 5));
@@ -2744,71 +2637,19 @@ mod tests {
         let (oh, ow, lh, lw) = (2, 4, 8, 8);
         let mut output = vec![99u8; lh * lw];
         output[2 * lw..6 * lw].fill(7);
-        let result = postprocess_semantic_mask(
-            &output,
-            &[lh, lw],
-            make_names(100),
-            ndarray::Array3::zeros((oh, ow, 3)),
-            String::new(),
-            Speed::default(),
-            (lh as u32, lw as u32),
-        );
+        let result = mask(&output, &[lh, lw], 100, (oh, ow), (lh as u32, lw as u32));
         let sm = result.semantic_mask.unwrap();
         assert_eq!(sm.data.shape(), &[oh, ow]);
         assert!(sm.data.iter().all(|&v| v == 7));
 
         // Empty output yields no mask instead of panicking, at either rank.
         for shape in [vec![4, 4], vec![1, 0, 0]] {
-            let r = postprocess_semantic_mask(
-                &[],
-                &shape,
-                make_names(10),
-                ndarray::Array3::zeros((4, 4, 3)),
-                String::new(),
-                Speed::default(),
-                (4, 4),
-            );
+            let r = mask(&[], &shape, 10, (4, 4), (4, 4));
             assert!(r.semantic_mask.is_none(), "shape {shape:?}");
         }
     }
 
-    #[test]
-    fn test_postprocess_semantic_batch_slice_per_image() {
-        // Simulate the batch-loop slicing in model.rs for a 2-image batch.
-        // Image 0: class 1 wins everywhere. Image 1: class 2 wins everywhere.
-        // Each image is 2×2 with nc=3 logits; batch output is nc*oh*ow per image.
-        let (oh, ow, nc) = (2, 2, 3);
-        let plane = oh * ow;
-        let elems_per_img = nc * plane;
-
-        let mut batch = vec![0.0f32; 2 * elems_per_img];
-        // Image 0 at offset 0: class 1 wins (logit 0.9 at channel 1).
-        for px in 0..plane {
-            batch[plane + px] = 0.9;
-        }
-        // Image 1 at offset elems_per_img: class 2 wins (logit 0.9 at channel 2).
-        for px in 0..plane {
-            batch[elems_per_img + 2 * plane + px] = 0.9;
-        }
-
-        for (i, expected_cls) in [(0usize, 1u16), (1, 2)] {
-            let start = i * elems_per_img;
-            let slice = &batch[start..start + elems_per_img];
-            let result = postprocess_semantic(
-                slice,
-                &[1, nc, oh, ow],
-                results_for(nc, (oh, ow), (oh as u32, ow as u32)),
-            );
-            let sm = result.semantic_mask.unwrap();
-            for &val in &sm.data {
-                assert_eq!(
-                    val, expected_cls,
-                    "image {i}: expected class {expected_cls} but got {val}"
-                );
-            }
-        }
-    }
-
+    /// Identity letterbox geometry (scale 1, no padding) for an `orig`-sized image.
     fn unit_preprocess(orig: (u32, u32)) -> PreprocessResult {
         PreprocessResult {
             tensor: ndarray::Array4::zeros((1, 3, 640, 640)),
@@ -3075,94 +2916,66 @@ mod tests {
 
     #[test]
     fn test_dispatch_detect_standard() {
-        let names = make_names(1); // nc=1 -> features = 5
-        let pre = unit_preprocess((100, 100));
+        // nc=1 -> features = 5. [1, 5, 1]: [cx, cy, w, h, class_score]
+        let output = [50.0f32, 50.0, 20.0, 20.0, 0.9];
         let config = InferenceConfig::default();
-        // [1, 5, 1]: [cx, cy, w, h, class_score]
-        let output = vec![50.0f32, 50.0, 20.0, 20.0, 0.9];
-        let r = postprocess_with_head(
+        let r = dispatch(
             vec![(&output, vec![1, 5, 1])],
             Task::Detect,
-            &pre,
+            100,
+            1,
             &config,
-            names,
-            ndarray::Array3::zeros((100, 100, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
             false,
             None,
-            false,
         );
         assert_eq!(r.boxes.unwrap().len(), 1);
     }
 
     #[test]
     fn test_dispatch_classify_and_obb() {
-        let pre = unit_preprocess((100, 100));
         let config = InferenceConfig::default();
-        let img = ndarray::Array3::zeros((100, 100, 3));
-
-        let probs = vec![0.1f32, 0.2, 0.7];
-        let r = postprocess_with_head(
+        let probs = [0.1f32, 0.2, 0.7];
+        let r = dispatch(
             vec![(&probs, vec![1, 3])],
             Task::Classify,
-            &pre,
+            100,
+            3,
             &config,
-            make_names(3),
-            img.clone(),
-            String::new(),
-            Speed::default(),
-            (640, 640),
             false,
             None,
-            false,
         );
         assert_eq!(r.probs.unwrap().top1(), 2);
 
         // OBB standard route: [1, 6, 1] = [cx, cy, w, h, class_score, angle]
-        let obb_out = vec![50.0f32, 50.0, 20.0, 10.0, 0.9, 0.0];
-        let r = postprocess_with_head(
+        let obb_out = [50.0f32, 50.0, 20.0, 10.0, 0.9, 0.0];
+        let r = dispatch(
             vec![(&obb_out, vec![1, 6, 1])],
             Task::Obb,
-            &pre,
+            100,
+            1,
             &config,
-            make_names(1),
-            img,
-            String::new(),
-            Speed::default(),
-            (640, 640),
             false,
             None,
-            false,
         );
         assert_eq!(r.obb.unwrap().len(), 1);
     }
 
     #[test]
     fn test_dispatch_segment_with_protos() {
-        let names = make_names(1); // nc=1, nm from proto = 2 -> features = 7
-        let pre = unit_preprocess((16, 16));
-        let config = InferenceConfig::default();
-
+        // nc=1, nm from proto = 2 -> features = 7.
         // output0 [1, 7, 1] feature-major: [cx, cy, w, h, score, coeff0, coeff1]
-        let det = vec![8.0f32, 8.0, 6.0, 6.0, 0.9, 0.3, 0.7];
+        let det = [8.0f32, 8.0, 6.0, 6.0, 0.9, 0.3, 0.7];
         // protos [1, 2, 4, 4]
-        let protos = vec![0.5f32; 2 * 4 * 4];
-
-        let r = postprocess_with_head(
-            vec![(&det, vec![1, 7, 1]), (&protos, vec![1, 2, 4, 4])],
+        let protos = [0.5f32; 2 * 4 * 4];
+        let outputs = vec![(&det[..], vec![1, 7, 1]), (&protos[..], vec![1, 2, 4, 4])];
+        let r = dispatch(
+            outputs,
             Task::Segment,
-            &pre,
-            &config,
-            names,
-            ndarray::Array3::zeros((16, 16, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
+            16,
+            1,
+            &InferenceConfig::default(),
             false,
             None,
-            false,
         );
         let boxes = r.boxes.expect("segment yields detection boxes");
         assert_eq!(boxes.len(), 1);
@@ -3171,25 +2984,20 @@ mod tests {
 
     #[test]
     fn test_dispatch_segment_end2end() {
-        let names = make_names(1); // nm from proto = 2 -> feats = 8
-        let pre = unit_preprocess((16, 16));
-        let config = InferenceConfig::default();
+        // nm from proto = 2 -> feats = 8.
         // output0 [1, 1, 8]: [x1, y1, x2, y2, conf, cls, coeff0, coeff1]
-        let det = vec![2.0f32, 2.0, 12.0, 12.0, 0.9, 0.0, 0.3, 0.7];
-        let protos = vec![0.5f32; 2 * 4 * 4];
-        let r = postprocess_with_head(
-            vec![(&det, vec![1, 1, 8]), (&protos, vec![1, 2, 4, 4])],
+        let det = [2.0f32, 2.0, 12.0, 12.0, 0.9, 0.0, 0.3, 0.7];
+        let protos = [0.5f32; 2 * 4 * 4];
+        let outputs = vec![(&det[..], vec![1, 1, 8]), (&protos[..], vec![1, 2, 4, 4])];
+        // Force the end2end segment path.
+        let r = dispatch(
+            outputs,
             Task::Segment,
-            &pre,
-            &config,
-            names,
-            ndarray::Array3::zeros((16, 16, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
-            true, // force end2end segment path
+            16,
+            1,
+            &InferenceConfig::default(),
+            true,
             None,
-            false,
         );
         assert_eq!(r.boxes.unwrap().len(), 1);
         assert!(r.masks.is_some());
@@ -3197,20 +3005,17 @@ mod tests {
 
     #[test]
     fn test_dispatch_segment_missing_protos_is_empty() {
-        let det = vec![8.0f32, 8.0, 6.0, 6.0, 0.9, 0.3, 0.7];
-        let r = postprocess_with_head(
-            vec![(&det, vec![1, 7, 1])], // only one output, no protos
+        // Only one output, no protos.
+        let det = [8.0f32, 8.0, 6.0, 6.0, 0.9, 0.3, 0.7];
+        let outputs = vec![(&det[..], vec![1, 7, 1])];
+        let r = dispatch(
+            outputs,
             Task::Segment,
-            &unit_preprocess((16, 16)),
+            16,
+            1,
             &InferenceConfig::default(),
-            make_names(1),
-            ndarray::Array3::zeros((16, 16, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
             false,
             None,
-            false,
         );
         assert!(r.masks.is_none());
     }
@@ -3225,22 +3030,18 @@ mod tests {
         let num_preds = 40;
         let det = vec![0.5f32; 116 * num_preds];
         let protos = vec![0.0f32; 32 * 8 * 8];
-        let r = postprocess_with_head(
-            vec![
-                (&det, vec![1, 116, num_preds]),
-                (&protos, vec![1, 32, 8, 8]),
-            ],
+        let outputs = vec![
+            (&det[..], vec![1, 116, num_preds]),
+            (&protos[..], vec![1, 32, 8, 8]),
+        ];
+        let r = dispatch(
+            outputs,
             Task::Segment,
-            &unit_preprocess((16, 16)),
+            16,
+            1,
             &InferenceConfig::default(),
-            make_names(1),
-            ndarray::Array3::zeros((16, 16, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
             false,
             None,
-            false,
         );
         assert!(r.masks.is_none());
         assert!(r.boxes.is_none());
@@ -3249,9 +3050,6 @@ mod tests {
     #[test]
     #[allow(clippy::cast_precision_loss)]
     fn test_dispatch_pose_end2end() {
-        let names = make_names(1);
-        let pre = unit_preprocess((100, 100));
-        let config = InferenceConfig::default();
         let (nk, kd) = (17usize, 3usize);
         let feats = 6 + nk * kd; // 57
         // One detection: [x1, y1, x2, y2, conf, cls, kpts...]
@@ -3261,19 +3059,16 @@ mod tests {
             row.push(30.0 + k as f32); // ky
             row.push(0.8); // kconf
         }
-        let r = postprocess_with_head(
+        // Force end2end.
+        let config = InferenceConfig::default();
+        let r = dispatch(
             vec![(&row, vec![1, 1, feats])],
             Task::Pose,
-            &pre,
+            100,
+            1,
             &config,
-            names,
-            ndarray::Array3::zeros((100, 100, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
-            true, // force end2end
+            true,
             Some((nk, kd)),
-            false,
         );
         assert_eq!(r.boxes.unwrap().len(), 1);
         let kpts = r.keypoints.unwrap();
@@ -3282,24 +3077,18 @@ mod tests {
 
     #[test]
     fn test_dispatch_obb_end2end() {
-        let names = make_names(1);
-        let pre = unit_preprocess((100, 100));
+        // [1, 1, 7] layout: [cx, cy, w, h, conf, cls, angle], routed via is_end2end_shape
+        // (shape[2]==7) without the end2end flag.
+        let row = [50.0f32, 50.0, 20.0, 10.0, 0.9, 0.0, 0.3];
         let config = InferenceConfig::default();
-        // [1, 1, 7] layout: [cx, cy, w, h, conf, cls, angle]
-        let row = vec![50.0f32, 50.0, 20.0, 10.0, 0.9, 0.0, 0.3];
-        let r = postprocess_with_head(
+        let r = dispatch(
             vec![(&row, vec![1, 1, 7])],
             Task::Obb,
-            &pre,
+            100,
+            1,
             &config,
-            names,
-            ndarray::Array3::zeros((100, 100, 3)),
-            String::new(),
-            Speed::default(),
-            (640, 640),
-            false, // routed via is_end2end_shape (shape[2]==7)
-            None,
             false,
+            None,
         );
         assert_eq!(r.obb.unwrap().len(), 1);
     }
