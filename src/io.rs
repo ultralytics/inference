@@ -487,19 +487,10 @@ impl SaveResults {
             #[cfg(feature = "video")]
             {
                 if self.video_writer.is_none() {
-                    let filename = Path::new(&meta.path)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-
-                    let output_name = Path::new(filename.as_ref())
-                        .with_extension("mp4")
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-
-                    let save_path = self.save_dir.join(output_name);
+                    let filename = Path::new(&meta.path).file_name().unwrap_or_default();
+                    let save_path = self
+                        .save_dir
+                        .join(Path::new(filename).with_extension("mp4"));
                     let width = annotated.width() as usize;
                     let height = annotated.height() as usize;
                     let fps = meta.fps.unwrap_or(30.0);
@@ -585,27 +576,23 @@ impl SaveResults {
 
     /// Wait for every queued image and video frame to be written, returning the first failure.
     fn join_writers(&mut self) -> Result<()> {
-        let mut result = Ok(());
-        for worker in std::mem::take(&mut self.image_writer) {
-            let joined = join_worker(
-                worker,
-                InferenceError::ImageError("image writer thread panicked".into()),
-            );
-            if result.is_ok() {
-                result = joined;
-            }
-        }
+        let joined = std::mem::take(&mut self.image_writer)
+            .into_iter()
+            .map(|worker| {
+                join_worker(
+                    worker,
+                    InferenceError::ImageError("image writer thread panicked".into()),
+                )
+            });
         #[cfg(feature = "video")]
-        if let Some(worker) = self.video_writer.take() {
-            let joined = join_worker(
+        let joined = joined.chain(self.video_writer.take().into_iter().map(|worker| {
+            join_worker(
                 worker,
                 InferenceError::VideoError("video writer thread panicked".into()),
-            );
-            if result.is_ok() {
-                result = joined;
-            }
-        }
-        result
+            )
+        }));
+        // `fold` joins every worker, and `and` keeps the first failure.
+        joined.fold(Ok(()), Result::and)
     }
 
     /// Wait for queued images to be written and finish any active video writing.

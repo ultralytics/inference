@@ -85,11 +85,7 @@ impl Viewer {
 
         let (img_width, img_height) = (image.width() as usize, image.height() as usize);
 
-        // Resize buffer if needed
-        let num_pixels = img_width * img_height;
-        if self.buffer.len() != num_pixels {
-            self.buffer.resize(num_pixels, 0);
-        }
+        self.buffer.resize(img_width * img_height, 0);
 
         // Pack each pixel as the 0x00RRGGBB minifb expects, borrowing the samples of an
         // RGB8 image (annotated frames are) instead of copying them.
@@ -98,18 +94,9 @@ impl Viewer {
             *px = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         }
 
-        // Update dimensions if changed
-        if self.width != img_width || self.height != img_height {
-            self.width = img_width;
-            self.height = img_height;
-        }
-
-        self.window
-            .update_with_buffer(&self.buffer, self.width, self.height)
-            .map_err(|e| {
-                InferenceError::VisualizerError(format!("Failed to update window: {e}"))
-            })?;
-
+        self.width = img_width;
+        self.height = img_height;
+        self.present()?;
         Ok(true)
     }
 
@@ -140,12 +127,15 @@ impl Viewer {
             // Use update_with_buffer to ensure the image persists
             // minifb handles frame limiting, so this loop won't spin 100% CPU indiscriminately
             // if limit_update_rate is set (which it is).
-            self.window
-                .update_with_buffer(&self.buffer, self.width, self.height)
-                .map_err(|e| {
-                    InferenceError::VisualizerError(format!("Failed to update window: {e}"))
-                })?;
+            self.present()?;
         }
         Ok(true)
+    }
+
+    /// Show the buffer in the window.
+    fn present(&mut self) -> Result<()> {
+        self.window
+            .update_with_buffer(&self.buffer, self.width, self.height)
+            .map_err(|e| InferenceError::VisualizerError(format!("Failed to update window: {e}")))
     }
 }

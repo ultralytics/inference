@@ -465,18 +465,11 @@ fn draw_line(img: &mut image::RgbImage, a: [i32; 2], b: [i32; 2], color: Rgb<u8>
 /// * `color` - RGB fill color.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
 fn draw_filled_circle(img: &mut image::RgbImage, cx: i32, cy: i32, radius: i32, color: Rgb<u8>) {
-    let (width, height) = img.dimensions();
-
-    for y in (cy - radius)..=(cy + radius) {
-        for x in (cx - radius)..=(cx + radius) {
-            let dx = x - cx;
-            let dy = y - cy;
-            if dx * dx + dy * dy <= radius * radius
-                && x >= 0
-                && y >= 0
-                && x < width as i32
-                && y < height as i32
-            {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    for y in (cy - radius).max(0)..=(cy + radius).min(height - 1) {
+        for x in (cx - radius).max(0)..=(cx + radius).min(width - 1) {
+            let (dx, dy) = (x - cx, y - cy);
+            if dx * dx + dy * dy <= radius * radius {
                 img.put_pixel(x as u32, y as u32, color);
             }
         }
@@ -797,7 +790,7 @@ fn draw_detection(
         let (c, cls, conf, id) = (obb.xyxyxyxy(), obb.cls(), obb.conf(), obb.id());
         (0..obb.len())
             .map(|i| {
-                let corners = (0..4).map(|j| [c[[i, j, 0]], c[[i, j, 1]]]).collect();
+                let corners = std::array::from_fn(|j| [c[[i, j, 0]], c[[i, j, 1]]]);
                 (corners, cls[i], conf[i], id.map(|id| id[i]))
             })
             .collect()
@@ -806,7 +799,7 @@ fn draw_detection(
         (0..boxes.len())
             .map(|i| {
                 let [x1, y1, x2, y2] = [b[[i, 0]], b[[i, 1]], b[[i, 2]], b[[i, 3]]];
-                let corners = vec![[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+                let corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
                 (corners, cls[i], conf[i], id.map(|id| id[i]))
             })
             .collect()
@@ -1066,7 +1059,7 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
         .for_each(|(c, dst)| {
             let cover = &cover[c * BLEND_CHUNK..];
             for (px, cover) in dst.as_chunks_mut::<3>().0.iter_mut().zip(cover) {
-                let keep = (0..cover[3]).fold(1.0_f32, |keep, _| keep * (1.0 - alpha));
+                let keep = (1.0 - alpha).powi(i32::from(cover[3]));
                 for (channel, &tint) in px.iter_mut().zip(cover) {
                     let tint = f32::from(tint) / 255.0 * alpha;
                     *channel = ((f32::from(*channel) / 255.0 * keep + tint) * 255.0) as u8;

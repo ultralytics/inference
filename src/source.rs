@@ -394,11 +394,11 @@ impl BilinearVideoDecoder {
             if !found_packet {
                 // End of stream - flush decoder
                 let _ = self.decoder.send_eof();
-                return if self.decoder.receive_frame(&mut decoded).is_ok() {
-                    Some(frame_to_rgb_image(&mut self.scaler, &decoded))
-                } else {
-                    None
-                };
+                return self
+                    .decoder
+                    .receive_frame(&mut decoded)
+                    .ok()
+                    .map(|()| frame_to_rgb_image(&mut self.scaler, &decoded));
             }
 
             // Try to receive again after sending the packet
@@ -450,7 +450,6 @@ impl SourceIterator {
             Source::Directory(path) => Self::collect_images_from_dir(path)?,
             Source::Glob(pattern) => Self::collect_images_from_glob(pattern)?,
             Source::Image(path) => vec![path.clone()],
-            // URLs are handled separately via next_image_url
             Source::ImageList(paths) => paths.clone(),
             _ => vec![],
         };
@@ -485,14 +484,11 @@ impl SourceIterator {
             )));
         }
 
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| is_image_file(path))
-            .collect();
-
-        paths.sort();
-        Ok(paths)
+        Ok(Self::sorted_images(
+            std::fs::read_dir(dir)?
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.path()),
+        ))
     }
 
     /// Collect sorted image paths matching a glob pattern, with `**` matching any depth.
@@ -502,13 +498,18 @@ impl SourceIterator {
             case_sensitive: !cfg!(windows),
             ..glob::MatchOptions::new()
         };
-        let mut paths: Vec<PathBuf> = glob::glob_with(pattern, options)
-            .map_err(|e| InferenceError::ImageError(format!("Invalid glob '{pattern}': {e}")))?
-            .filter_map(std::result::Result::ok)
-            .filter(|path| is_image_file(path))
-            .collect();
+        Ok(Self::sorted_images(
+            glob::glob_with(pattern, options)
+                .map_err(|e| InferenceError::ImageError(format!("Invalid glob '{pattern}': {e}")))?
+                .filter_map(std::result::Result::ok),
+        ))
+    }
+
+    /// Keep the image files of `paths`, sorted.
+    fn sorted_images(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = paths.filter(|path| is_image_file(path)).collect();
         paths.sort();
-        Ok(paths)
+        paths
     }
 
     /// Download an image from a URL.
@@ -526,24 +527,6 @@ impl SourceIterator {
         decode_image(ImageReader::new(Cursor::new(bytes))).map_err(|e| {
             InferenceError::ImageError(format!("Failed to decode image from {url}: {e}"))
         })
-    }
-
-    /// Get the next image from a URL.
-    fn next_image_url(&mut self, url: &str) -> Option<Result<(DynamicImage, SourceMeta)>> {
-        if self.current_frame > 0 {
-            return None;
-        }
-
-        self.current_frame = 1;
-        let meta = SourceMeta {
-            frame_idx: 0,
-            total_frames: Some(1),
-            // Drop the query string, so `img.jpg?raw=true` is saved as `img.jpg`.
-            path: url.split('?').next().unwrap_or(url).to_string(),
-            fps: None,
-        };
-
-        Some(Self::download_image(url).map(|img| (img, meta)))
     }
 
     /// Get the next image from the source.
@@ -802,26 +785,32 @@ impl Iterator for SourceIterator {
     type Item = Result<(DynamicImage, SourceMeta)>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        // URL, buffer and array sources yield a single image.
+        if matches!(
+            self.source,
+            Source::ImageUrl(_) | Source::ImageBuffer(_) | Source::Array(_)
+        ) {
+            if self.current_frame > 0 {
+                return None;
+            }
+            self.current_frame = 1;
+        }
         match &self.source {
             Source::Image(_) | Source::Directory(_) | Source::Glob(_) | Source::ImageList(_) => {
                 self.next_image()
             }
             Source::ImageUrl(url) => {
-                let url = url.clone();
-                self.next_image_url(&url)
+                let meta = SourceMeta {
+                    frame_idx: 0,
+                    total_frames: Some(1),
+                    // Drop the query string, so `img.jpg?raw=true` is saved as `img.jpg`.
+                    path: url.split('?').next().unwrap_or(url).to_string(),
+                    fps: None,
+                };
+                Some(Self::download_image(url).map(|img| (img, meta)))
             }
-            Source::ImageBuffer(img) => {
-                if self.current_frame > 0 {
-                    return None;
-                }
-                self.current_frame = 1;
-                Some(Ok((img.clone(), SourceMeta::default())))
-            }
+            Source::ImageBuffer(img) => Some(Ok((img.clone(), SourceMeta::default()))),
             Source::Array(arr) => {
-                if self.current_frame > 0 {
-                    return None;
-                }
-                self.current_frame = 1;
                 Some(crate::utils::array_to_image(arr).map(|img| (img, SourceMeta::default())))
             }
             Source::Video(_) | Source::Webcam(_) | Source::Stream(_) => self.next_video_frame(),

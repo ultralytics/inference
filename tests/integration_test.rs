@@ -14,33 +14,22 @@ use ultralytics_inference::task::Task;
 
 /// CLI arguments for an end-to-end run on the bus.jpg sample.
 fn predict_args(model: &str, task: Option<Task>, save_json: bool) -> PredictArgs {
+    use clap::Parser;
+    use ultralytics_inference::cli::args::{Cli, Commands};
+    let cli = Cli::parse_from(
+        format!(
+            "app predict --model {model} --source {BUS} --iou 0.45 --max-det 300 --imgsz 640 \
+             --rect false --retina-masks false --save false --verbose false"
+        )
+        .split_whitespace(),
+    );
+    let Commands::Predict(args) = cli.command else {
+        unreachable!("parsed the predict command");
+    };
     PredictArgs {
-        model: Some(model.to_string()),
         task,
-        source: Some(BUS.to_string()),
-        conf: 0.25,
-        iou: 0.45,
-        max_det: 300,
-        imgsz: Some(640),
-        rect: false,
-        tile: None,
-        tile_overlap: InferenceConfig::DEFAULT_TILE_OVERLAP,
-        retina_masks: false,
-        ocr: None,
-        batch: 1,
-        quantize: None,
-        half: false,
-        save: false,
-        save_frames: false,
         save_json,
-        show: false,
-        show_labels: true,
-        show_conf: true,
-        show_boxes: true,
-        line_width: None,
-        device: None,
-        verbose: false,
-        classes: None,
+        ..args
     }
 }
 
@@ -482,7 +471,7 @@ fn test_tracked_masks_fit_their_boxes() {
             .map(|(i, _)| i)
             .collect();
         let inside = |v: usize, lo: f32, hi: f32| (lo - 2.0..=hi + 2.0).contains(&(v as f32));
-        assert!(!set.is_empty());
+        assert_ne!(set.len(), 0);
         assert!(
             set.iter()
                 .all(|&(y, x)| inside(x, xyxy[0], xyxy[2]) && inside(y, xyxy[1], xyxy[3]))
