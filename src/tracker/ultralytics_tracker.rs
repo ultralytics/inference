@@ -1189,17 +1189,26 @@ mod tests {
 
     use crate::tracker::gmc::IDENTITY;
 
-    fn step(t: &mut UltralyticsTracker, boxes: &[[f32; 4]], conf: &[f32]) -> Vec<Hit> {
+    fn run(
+        t: &mut UltralyticsTracker,
+        (dt, w): (f64, &Warp),
+        boxes: &[[f32; 4]],
+        conf: &[f32],
+    ) -> Vec<Hit> {
         let label = vec![0.0; boxes.len()];
         t.update(
             (boxes, conf, &label),
             (480, 640),
-            &IDENTITY,
-            1.0 / 30.0,
+            w,
+            dt,
             (0.1, 0.55, 10.0),
             None,
             None,
         )
+    }
+
+    fn step(t: &mut UltralyticsTracker, boxes: &[[f32; 4]], conf: &[f32]) -> Vec<Hit> {
+        run(t, (1.0 / 30.0, &IDENTITY), boxes, conf)
     }
 
     #[test]
@@ -1254,18 +1263,6 @@ mod tests {
         assert!(ids[2..].iter().all(|i| i == &[1, 2]), "{ids:?}");
     }
 
-    fn gap(t: &mut UltralyticsTracker, dt: f64, boxes: &[[f32; 4]]) -> Vec<Hit> {
-        t.update(
-            (boxes, &vec![0.9; boxes.len()], &vec![0.0; boxes.len()]),
-            (480, 640),
-            &IDENTITY,
-            dt,
-            (0.1, 0.55, 10.0),
-            None,
-            None,
-        )
-    }
-
     /// A tracker with one mature identity per box in `boxes`, each seen four frames.
     fn mature(boxes: &[[f32; 4]]) -> UltralyticsTracker {
         let mut t = UltralyticsTracker::new();
@@ -1276,28 +1273,12 @@ mod tests {
         t
     }
 
-    fn det(b: [f64; 4], conf: f64, label: i64) -> Det {
-        let size = [b[2] - b[0], b[3] - b[1]];
-        Det {
-            b,
-            size,
-            state: [b[0] + size[0] / 2.0, b[1] + size[1] / 2.0, 0.0, 0.0],
-            conf,
-            label,
-            low: [1.0; 2],
-            high: [1.0; 2],
-            feat: Vec::new(),
-            full: Vec::new(),
-            quad: None,
-        }
-    }
-
     #[test]
     fn test_visibility_hides_the_edges_at_the_border_and_under_a_box_in_front() {
         let a = [100.0, 100.0, 200.0, 200.0];
         // Same class, confident and ending lower: it covers the left edge and part of the bottom.
         let front = [90.0, 120.0, 150.0, 260.0];
-        let mut dets = [det(a, 0.9, 0), det(front, 0.9, 0)];
+        let mut dets = [Det::new(a, 0.9, 0), Det::new(front, 0.9, 0)];
         UltralyticsTracker::visibility(&mut dets, (480, 640));
         assert!((dets[0].low[0] - 0.2).abs() < 1e-9, "{:?}", dets[0].low);
         assert!((dets[0].high[1] - 0.5).abs() < 1e-9, "{:?}", dets[0].high);
@@ -1305,12 +1286,12 @@ mod tests {
         assert_eq!((dets[1].low, dets[1].high), ([1.0; 2], [1.0; 2]));
         // Another class, or a low score, hides nothing.
         for (conf, label) in [(0.9, 1), (0.4, 0)] {
-            let mut dets = [det(a, 0.9, 0), det(front, conf, label)];
+            let mut dets = [Det::new(a, 0.9, 0), Det::new(front, conf, label)];
             UltralyticsTracker::visibility(&mut dets, (480, 640));
             assert_eq!((dets[0].low, dets[0].high), ([1.0; 2], [1.0; 2]));
         }
         // An edge on the image border has no trust, one a border width inside has all of it.
-        let mut dets = [det([0.0, 100.0, 100.0, 480.0], 0.9, 0)];
+        let mut dets = [Det::new([0.0, 100.0, 100.0, 480.0], 0.9, 0)];
         UltralyticsTracker::visibility(&mut dets, (480, 640));
         assert_eq!(dets[0].low[0], 0.0);
         assert_eq!(dets[0].high[1], 0.0);
@@ -1321,7 +1302,7 @@ mod tests {
     fn test_lost_track_is_found_again_after_a_short_and_a_long_gap() {
         for seconds in [0.2, 1.5] {
             let mut t = mature(&[[300.0, 200.0, 360.0, 300.0]]);
-            gap(&mut t, seconds, &[]);
+            run(&mut t, (seconds, &IDENTITY), &[], &[]);
             assert_eq!(t.tracks[0].missed, 1);
             step(&mut t, &[[302.0, 200.0, 362.0, 300.0]], &[0.9]);
             assert_eq!((t.tracks.len(), t.tracks[0].id), (1, 1), "{seconds}");
@@ -1334,7 +1315,15 @@ mod tests {
         }
         // Frames a second apart show the identity once it is confirmed.
         let mut t = UltralyticsTracker::new();
-        assert!((0..4).any(|_| !gap(&mut t, 1.0, &[[300.0, 200.0, 360.0, 300.0]]).is_empty()));
+        assert!((0..4).any(|_| {
+            !run(
+                &mut t,
+                (1.0, &IDENTITY),
+                &[[300.0, 200.0, 360.0, 300.0]],
+                &[0.9],
+            )
+            .is_empty()
+        }));
     }
 
     #[test]
@@ -1343,15 +1332,7 @@ mod tests {
         let before = t.tracks[0].clone();
         let pan: Warp = [[1.0, 0.0, 20.0], [0.0, 1.0, 0.0]];
         let moved = |t: &mut UltralyticsTracker, w: &Warp| {
-            t.update(
-                (&[[120.0, 100.0, 160.0, 140.0]], &[0.9], &[0.0]),
-                (480, 640),
-                w,
-                1.0 / 30.0,
-                (0.1, 0.55, 10.0),
-                None,
-                None,
-            )
+            run(t, (1.0 / 30.0, w), &[[120.0, 100.0, 160.0, 140.0]], &[0.9])
         };
         assert_eq!(moved(&mut t, &pan).len(), 1);
         assert_eq!(

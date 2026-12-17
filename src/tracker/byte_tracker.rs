@@ -58,7 +58,7 @@ impl Tracker {
     /// Matching cost of `BYTETracker.get_dists` and its overrides, between arena indices.
     fn dists(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
-        let iou = iou_distance(all, tracks, dets);
+        let iou = iou_distance(all, tracks, dets, false);
         let mut cost = fuse(&iou, c.fuse_score, all, dets);
         if c.tracker_type.ocsort() {
             self.add_direction_cost(&mut cost, all, tracks, dets);
@@ -125,7 +125,7 @@ impl Tracker {
         let u_rest: Vec<usize> = if kind.ocsort() && !c.use_byte {
             rest
         } else {
-            let (matches, u_rest, _) = assign(&iou_distance(&all, &rest, &low), 0.5);
+            let (matches, u_rest, _) = assign(&iou_distance(&all, &rest, &low, false), 0.5);
             for (t, d) in matches {
                 apply(&mut all, rest[t], low[d], false);
             }
@@ -210,7 +210,7 @@ impl Tracker {
             .filter(|&i| all[i].state != State::Removed)
             .collect();
         let (mut keep_t, mut keep_l) = (vec![true; tracked.len()], vec![true; lost.len()]);
-        let dist = iou_distance(&all, &tracked, &lost);
+        let dist = iou_distance(&all, &tracked, &lost, false);
         for ((p, q), &d) in dist.indexed_iter() {
             if d < 0.15 {
                 let age = |t: &Track| t.frame_id - t.start_frame;

@@ -7,9 +7,8 @@ use std::f32::consts::PI;
 
 use ndarray::Array2;
 
-use super::matching::{assign, fuse, matrix};
+use super::matching::{assign, fuse, iou_distance};
 use super::{State, Track, Tracker, center};
-use crate::utils::{calculate_iou, calculate_probiou};
 
 impl Track {
     /// Unit direction from the observation `delta_t` frames back (or the oldest) to the latest.
@@ -118,17 +117,7 @@ impl Tracker {
         let mut u_pool = Vec::new();
         for group in [&tracked, &other] {
             let tracks: Vec<usize> = group.iter().map(|&t| pool[t]).collect();
-            let iou = matrix(&tracks, &dets, |t, d| {
-                let (t, d) = (&all[t], &all[d]);
-                let iou = match (t.xywha(), d.xywha()) {
-                    (Some(a), Some(b)) => calculate_probiou(&a, &b),
-                    _ if t.last_observation[0] >= 0.0 => {
-                        calculate_iou(&t.last_observation, &d.xyxy())
-                    }
-                    _ => calculate_iou(&t.xyxy(), &d.xyxy()),
-                };
-                f64::from(1.0 - iou)
-            });
+            let iou = iou_distance(all, &tracks, &dets, true);
             let cost = fuse(&iou, c.fuse_score, all, &dets);
             let cost = self.with_appearance(cost, &iou, all, &tracks, &dets);
             let (matches, u_t, u_d) = assign(&cost, f64::from(c.match_thresh));

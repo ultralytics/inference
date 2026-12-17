@@ -7,24 +7,25 @@ use ndarray::Array2;
 use super::Track;
 use crate::utils::{calculate_iou, calculate_probiou};
 
-/// `f(track, detection)` for every pair of arena indices.
-pub(super) fn matrix(
+/// `1 - IoU` between the tracks and detections at arena indices, `iou_distance` in Ultralytics.
+/// With `observed`, axis-aligned tracks use their last observed box when they have one, as OC-SORT does.
+pub(super) fn iou_distance(
+    all: &[Track],
     tracks: &[usize],
     dets: &[usize],
-    f: impl Fn(usize, usize) -> f64,
+    observed: bool,
 ) -> Array2<f64> {
-    Array2::from_shape_fn((tracks.len(), dets.len()), |(i, j)| f(tracks[i], dets[j]))
-}
-
-/// `1 - IoU` between the tracks and detections at arena indices, `iou_distance` in Ultralytics.
-pub(super) fn iou_distance(all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
     // Each box once, not once per pair.
-    let boxes = |idx: &[usize]| -> Vec<_> {
+    let boxes = |idx: &[usize], observed: bool| -> Vec<_> {
         idx.iter()
-            .map(|&i| (all[i].xywha(), all[i].xyxy()))
+            .map(|&i| {
+                let t = &all[i];
+                let last = observed && t.last_observation[0] >= 0.0;
+                (t.xywha(), if last { t.last_observation } else { t.xyxy() })
+            })
             .collect()
     };
-    let (t, d) = (boxes(tracks), boxes(dets));
+    let (t, d) = (boxes(tracks, observed), boxes(dets, false));
     Array2::from_shape_fn((t.len(), d.len()), |(i, j)| {
         let iou = match (t[i].0, d[j].0) {
             (Some(a), Some(b)) => calculate_probiou(&a, &b),
