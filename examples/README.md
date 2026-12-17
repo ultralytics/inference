@@ -20,7 +20,7 @@ Runnable examples for the [`ultralytics-inference`](https://crates.io/crates/ult
 | [batch](batch.rs)       | none                | Run buffered batch inference over a directory or glob of images      | `cargo run --example batch`                           |
 | [tile](tile.rs)         | none                | Run overlapping tiled inference on large images                      | `cargo run --example tile`                            |
 | [annotate](annotate.rs) | `annotate`          | Draw boxes and labels, save the annotated image                      | `cargo run --example annotate --features annotate`    |
-| [track](track.rs)       | `track`, `video`    | Track objects across video frames, like Ultralytics `model.track()`  | `cargo run --example track --features track,video`    |
+| [track](track.rs)       | `track`, `video`    | Track objects across video frames with the Ultralytics Tracker       | `cargo run --example track --features track,video`    |
 | [video](video.rs)       | `annotate`, `video` | Annotate video frames and encode them to an MP4 file                 | `cargo run --example video --features annotate,video` |
 
 ## ✅ How to Run
