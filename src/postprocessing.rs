@@ -426,17 +426,6 @@ fn push_keypoints(
     }
 }
 
-/// Write one `[x1, y1, x2, y2, score, class]` detection row into a `(_, 6)` boxes array.
-#[allow(clippy::cast_precision_loss)]
-fn write_box_row(boxes: &mut Array2<f32>, row: usize, bbox: &[f32; 4], score: f32, class: usize) {
-    boxes[[row, 0]] = bbox[0];
-    boxes[[row, 1]] = bbox[1];
-    boxes[[row, 2]] = bbox[2];
-    boxes[[row, 3]] = bbox[3];
-    boxes[[row, 4]] = score;
-    boxes[[row, 5]] = class as f32;
-}
-
 /// View a flat model output as a `[preds, features]` 2D array without copying it.
 ///
 /// When `is_transposed` the data is already laid out `[preds, features]`;
@@ -638,18 +627,16 @@ fn extract_detect_boxes(
         iou_thresh,
         max_det,
     );
-    // Result Construction
-    let mut result = Array2::zeros((keep.len(), 6));
-    for (out_idx, &idx) in keep.iter().enumerate() {
-        let c = &candidates[idx];
-        write_box_row(
-            &mut result,
-            out_idx,
-            &clip_coords(&c.bbox, orig_shape),
-            c.score,
-            c.class,
-        );
-    }
+    #[allow(clippy::cast_precision_loss)]
+    let rows: Vec<f32> = keep
+        .iter()
+        .flat_map(|&i| {
+            let c = &candidates[i];
+            let [x1, y1, x2, y2] = clip_coords(&c.bbox, orig_shape);
+            [x1, y1, x2, y2, c.score, c.class as f32]
+        })
+        .collect();
+    let result = Array2::from_shape_vec((keep.len(), 6), rows).expect("n x 6 boxes");
 
     (
         result,
@@ -1310,20 +1297,15 @@ fn postprocess_obb(
     let keep_indices = nms_rotated_per_class(&candidates, config.iou_threshold, config.max_det);
 
     // Output rows: [cx, cy, w, h, rotation, conf, cls]
-    let mut obb_data = Array2::zeros((keep_indices.len(), 7));
-    for (mut out, &k) in obb_data.outer_iter_mut().zip(&keep_indices) {
-        let (xywhr, score, class) = &candidates[k];
-        #[allow(clippy::cast_precision_loss)]
-        out.assign(&ArrayView1::from(&[
-            xywhr[0],
-            xywhr[1],
-            xywhr[2],
-            xywhr[3],
-            xywhr[4],
-            *score,
-            *class as f32,
-        ]));
-    }
+    #[allow(clippy::cast_precision_loss)]
+    let rows: Vec<f32> = keep_indices
+        .iter()
+        .flat_map(|&k| {
+            let (r, score, class) = &candidates[k];
+            [r[0], r[1], r[2], r[3], r[4], *score, *class as f32]
+        })
+        .collect();
+    let obb_data = Array2::from_shape_vec((keep_indices.len(), 7), rows).expect("n x 7 obb");
     results.obb = Some(Obb::new(obb_data, preprocess.orig_shape));
     results
 }

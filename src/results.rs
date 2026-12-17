@@ -837,23 +837,15 @@ impl Boxes {
     /// * An owned array of boxes in xywh format.
     #[must_use]
     pub fn xywh(&self) -> Array2<f32> {
-        let xyxy = self.xyxy();
-        let n = xyxy.nrows();
-        let mut xywh = Array2::zeros((n, 4));
-
-        for i in 0..n {
-            let x1 = xyxy[[i, 0]];
-            let y1 = xyxy[[i, 1]];
-            let x2 = xyxy[[i, 2]];
-            let y2 = xyxy[[i, 3]];
-
-            xywh[[i, 0]] = f32::midpoint(x1, x2); // x_center
-            xywh[[i, 1]] = f32::midpoint(y1, y2); // y_center
-            xywh[[i, 2]] = x2 - x1; // width
-            xywh[[i, 3]] = y2 - y1; // height
-        }
-
-        xywh
+        let b = self.xyxy();
+        Array2::from_shape_fn((b.nrows(), 4), |(i, k)| {
+            let (lo, hi) = (b[[i, k % 2]], b[[i, k % 2 + 2]]);
+            if k < 2 {
+                f32::midpoint(lo, hi)
+            } else {
+                hi - lo
+            }
+        })
     }
 
     /// Get boxes in xyxy format normalized by image size.
@@ -1212,12 +1204,8 @@ impl Keypoints {
         #[allow(clippy::cast_precision_loss)]
         let (h, w) = (self.orig_shape.0 as f32, self.orig_shape.1 as f32);
 
-        // Axis(2) has two lanes: index 0 holds x (normalize by width), index 1
-        // holds y (normalize by height).
-        for (axis_idx, mut lane) in xyn.axis_iter_mut(Axis(2)).enumerate() {
-            let divisor = if axis_idx == 0 { w } else { h };
-            lane.mapv_inplace(|v| v / divisor);
-        }
+        xyn.index_axis_mut(Axis(2), 0).mapv_inplace(|v| v / w);
+        xyn.index_axis_mut(Axis(2), 1).mapv_inplace(|v| v / h);
 
         xyn
     }
@@ -1415,31 +1403,14 @@ impl Obb {
     #[must_use]
     pub fn xyxy(&self) -> Array2<f32> {
         let corners = self.xyxyxyxy();
-        let n = self.len();
-        let mut xyxy = Array2::zeros((n, 4));
-
-        for i in 0..n {
-            let mut min_x = f32::INFINITY;
-            let mut min_y = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            let mut max_y = f32::NEG_INFINITY;
-
-            for j in 0..4 {
-                let x = corners[[i, j, 0]];
-                let y = corners[[i, j, 1]];
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
+        Array2::from_shape_fn((self.len(), 4), |(i, k)| {
+            let v = corners.slice(s![i, .., k % 2]);
+            if k < 2 {
+                v.fold(f32::INFINITY, |a, &b| a.min(b))
+            } else {
+                v.fold(f32::NEG_INFINITY, |a, &b| a.max(b))
             }
-
-            xyxy[[i, 0]] = min_x;
-            xyxy[[i, 1]] = min_y;
-            xyxy[[i, 2]] = max_x;
-            xyxy[[i, 3]] = max_y;
-        }
-
-        xyxy
+        })
     }
 }
 
