@@ -247,6 +247,7 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
     for attempt in 1..=MAX_RETRIES {
         // An error paired with whether retrying the download could help.
         let fail = |msg: String, transient: bool| (InferenceError::ModelLoadError(msg), transient);
+        let temp_path = part_path(dest);
         let attempt_result: std::result::Result<(), (InferenceError, bool)> = (|| {
             let response = agent.get(url).call().map_err(|e| {
                 let msg = match &e {
@@ -266,13 +267,12 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
 
-            let temp_path = part_path(dest);
             let _ = fs::remove_file(&temp_path);
 
             let mut downloaded: u64 = 0;
             let start_time = Instant::now();
             eprintln!("Downloading {url} to '{}'", dest.display());
-            let stream_result: std::result::Result<(), (InferenceError, bool)> = {
+            {
                 let mut writer = BufWriter::new(File::create(&temp_path).map_err(|e| {
                     fail(
                         format!("Failed to create temp file {}: {e}", temp_path.display()),
@@ -283,41 +283,33 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
                 let mut buffer = [0u8; 65536];
                 let mut last_update = Instant::now();
 
-                (|| {
-                    loop {
-                        let bytes_read = reader
-                            .read(&mut buffer)
-                            .map_err(|e| fail(format!("Failed to read from network: {e}"), true))?;
-                        if bytes_read == 0 {
-                            break;
-                        }
-                        writer.write_all(&buffer[..bytes_read]).map_err(|e| {
-                            fail(format!("Failed to write to temp file: {e}"), false)
-                        })?;
-                        downloaded += bytes_read as u64;
-
-                        let now = Instant::now();
-                        if now.duration_since(last_update).as_secs_f64() < MIN_UPDATE_INTERVAL {
-                            continue;
-                        }
-                        last_update = now;
-
-                        let elapsed = start_time.elapsed().as_secs_f64();
-                        eprint!("\r\x1b[K{}", progress_line(downloaded, total_size, elapsed));
-                        std::io::stderr().flush().ok();
+                loop {
+                    let bytes_read = reader
+                        .read(&mut buffer)
+                        .map_err(|e| fail(format!("Failed to read from network: {e}"), true))?;
+                    if bytes_read == 0 {
+                        break;
                     }
                     writer
-                        .flush()
-                        .map_err(|e| fail(format!("Failed to flush temp file: {e}"), false))?;
-                    Ok(())
-                })()
-                // writer, reader, buffer, last_update dropped here
-            };
+                        .write_all(&buffer[..bytes_read])
+                        .map_err(|e| fail(format!("Failed to write to temp file: {e}"), false))?;
+                    downloaded += bytes_read as u64;
 
-            if stream_result.is_err() {
-                let _ = fs::remove_file(&temp_path);
+                    let now = Instant::now();
+                    if now.duration_since(last_update).as_secs_f64() < MIN_UPDATE_INTERVAL {
+                        continue;
+                    }
+                    last_update = now;
+
+                    let elapsed = start_time.elapsed().as_secs_f64();
+                    eprint!("\r\x1b[K{}", progress_line(downloaded, total_size, elapsed));
+                    std::io::stderr().flush().ok();
+                }
+                writer
+                    .flush()
+                    .map_err(|e| fail(format!("Failed to flush temp file: {e}"), false))?;
+                // The writer closes here so the rename below works on every platform.
             }
-            stream_result?;
 
             let elapsed = start_time.elapsed().as_secs_f64();
             eprintln!("\r\x1b[K{}", progress_line(downloaded, total_size, elapsed));
@@ -332,7 +324,6 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
                 && !text.contains('\0')
                 && image::guess_format(&body).is_err()
             {
-                let _ = fs::remove_file(&temp_path);
                 return Err(fail(
                     format!(
                         "{url} sent a {downloaded} byte text page instead of the file: {}",
@@ -342,19 +333,19 @@ pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
                 ));
             }
 
-            if let Err(e) = fs::rename(&temp_path, dest) {
-                let _ = fs::remove_file(&temp_path);
-                if dest.exists() {
-                    return Ok(());
-                }
+            // A concurrent download that already placed the file counts as success.
+            if let Err(e) = fs::rename(&temp_path, dest)
+                && !dest.exists()
+            {
                 return Err(fail(
                     format!("Failed to move downloaded file to {}: {e}", dest.display()),
                     false,
                 ));
             }
-
             Ok(())
         })();
+        // The temp file is gone after a successful rename; any failure leaves it behind.
+        let _ = fs::remove_file(&temp_path);
 
         match attempt_result {
             Ok(()) => return Ok(()),

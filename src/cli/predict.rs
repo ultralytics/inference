@@ -160,33 +160,26 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
     // when annotation support is compiled in; semantic class-map export also needs one.
     let need_predict_dir = needs_predict_dir(save, save_json, model.task());
 
-    let save_dir: Option<std::path::PathBuf> = if need_predict_dir {
-        let parent_dir = Path::new("runs").join(model.task().as_str());
-        let dir = find_next_run_dir(&parent_dir.to_string_lossy(), mode);
-        if let Err(e) = crate::io::ensure_dir(Path::new(&dir)) {
-            error!("Failed to create save directory '{dir}': {e}");
+    let create_dir = |dir: std::path::PathBuf, what: &str| {
+        if let Err(e) = crate::io::ensure_dir(&dir) {
+            error!("Failed to create {what} directory '{}': {e}", dir.display());
             process::exit(1);
         }
-        Some(std::path::PathBuf::from(dir))
-    } else {
-        None
+        dir
     };
+    let save_dir = need_predict_dir.then(|| {
+        let parent_dir = Path::new("runs").join(model.task().as_str());
+        create_dir(
+            find_next_run_dir(&parent_dir.to_string_lossy(), mode).into(),
+            "save",
+        )
+    });
 
     // Per-image semantic class maps go in `<save_dir>/results/<stem>.png`.
-    let results_dir: Option<std::path::PathBuf> = save_dir.as_ref().and_then(|d| {
-        if !needs_results_dir(save_json, model.task()) {
-            return None;
-        }
-        let dir = d.join("results");
-        if let Err(e) = crate::io::ensure_dir(&dir) {
-            error!(
-                "Failed to create results directory '{}': {e}",
-                dir.display()
-            );
-            process::exit(1);
-        }
-        Some(dir)
-    });
+    let results_dir = save_dir
+        .as_ref()
+        .filter(|_| needs_results_dir(save_json, model.task()))
+        .map(|d| create_dir(d.join("results"), "results"));
 
     #[cfg(not(feature = "annotate"))]
     if save {
@@ -367,7 +360,7 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                             let out_path = cdir.join(format!("{stem}.png"));
                             let (h, w) = (sm.data.shape()[0] as u32, sm.data.shape()[1] as u32);
                             let max_id = sm.data.iter().copied().max().unwrap_or(0);
-                            let saved = if max_id > 255 {
+                            let mask = if max_id > 255 {
                                 // Class IDs exceed 8-bit range; save as 16-bit grayscale PNG.
                                 warn!(
                                     "Semantic class IDs exceed 255 (max={max_id}); saving 16-bit PNG: {}",
@@ -378,16 +371,16 @@ fn run(args: &PredictArgs, tracker: Option<&str>) {
                                     h,
                                     sm.data.iter().copied().collect(),
                                 )
-                                .map(|img| img.save(&out_path))
+                                .map(image::DynamicImage::ImageLuma16)
                             } else {
                                 image::GrayImage::from_raw(
                                     w,
                                     h,
                                     sm.data.iter().map(|&v| v as u8).collect(),
                                 )
-                                .map(|img| img.save(&out_path))
+                                .map(image::DynamicImage::ImageLuma8)
                             };
-                            if let Some(Err(e)) = saved {
+                            if let Some(Err(e)) = mask.map(|img| img.save(&out_path)) {
                                 error!(
                                     "Failed to save semantic mask '{}': {e}",
                                     out_path.display()
@@ -710,15 +703,7 @@ fn stop_on_ctrl_c(on: bool) {
 /// Without the `annotate` feature there is nothing to save but the semantic class maps,
 /// so `save` is ignored.
 fn needs_predict_dir(save: bool, save_json: bool, task: Task) -> bool {
-    #[cfg(feature = "annotate")]
-    {
-        save || needs_results_dir(save_json, task)
-    }
-    #[cfg(not(feature = "annotate"))]
-    {
-        let _ = save;
-        needs_results_dir(save_json, task)
-    }
+    cfg!(feature = "annotate") && save || needs_results_dir(save_json, task)
 }
 
 fn needs_results_dir(save_json: bool, task: Task) -> bool {
@@ -778,35 +763,14 @@ fn semantic_output_stem(image_path: &str, frame_idx: usize, total_frames: Option
 mod tests {
     use super::*;
 
+    /// The `predict` defaults, as the CLI parses them.
     fn predict_args() -> PredictArgs {
-        PredictArgs {
-            model: None,
-            task: None,
-            source: None,
-            conf: InferenceConfig::DEFAULT_CONF,
-            iou: InferenceConfig::DEFAULT_IOU,
-            max_det: InferenceConfig::DEFAULT_MAX_DET,
-            imgsz: None,
-            rect: InferenceConfig::DEFAULT_RECT,
-            tile: None,
-            tile_overlap: InferenceConfig::DEFAULT_TILE_OVERLAP,
-            retina_masks: InferenceConfig::DEFAULT_RETINA_MASKS,
-            ocr: None,
-            batch: 1,
-            quantize: InferenceConfig::DEFAULT_QUANTIZE,
-            half: false,
-            save: InferenceConfig::DEFAULT_SAVE,
-            save_frames: InferenceConfig::DEFAULT_SAVE_FRAMES,
-            save_json: false,
-            show: false,
-            show_labels: true,
-            show_conf: true,
-            show_boxes: true,
-            line_width: None,
-            device: None,
-            verbose: true,
-            classes: None,
-        }
+        use crate::cli::args::{Cli, Commands};
+        use clap::Parser;
+        let Commands::Predict(args) = Cli::parse_from(["app", "predict"]).command else {
+            unreachable!("parsed the predict command");
+        };
+        args
     }
 
     #[test]

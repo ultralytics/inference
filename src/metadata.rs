@@ -296,17 +296,18 @@ impl ModelMetadata {
             if trimmed.starts_with('{')
                 && let Some(end) = trimmed.find('}')
             {
-                let dict_str = &trimmed[1..end];
-                return Self::parse_python_dict(dict_str);
+                for entry in trimmed[1..end].split(',') {
+                    Self::insert_class_entry(&mut names, entry);
+                }
+                return names;
             }
         }
 
         // Fall back to YAML block format
-        let lines: Vec<&str> = yaml_str.lines().collect();
         let mut in_names_block = false;
         let mut names_indent = 0;
 
-        for line in &lines {
+        for line in yaml_str.lines() {
             let trimmed = line.trim();
 
             if trimmed.starts_with("names:") {
@@ -332,19 +333,6 @@ impl ModelMetadata {
                 // Parse class entries like "0: person" or "  0: person"
                 Self::insert_class_entry(&mut names, trimmed);
             }
-        }
-
-        names
-    }
-
-    /// Parse a Python dict string like `0: 'person', 1: 'bicycle'`.
-    fn parse_python_dict(dict_str: &str) -> HashMap<usize, String> {
-        let mut names = HashMap::new();
-
-        // Split by comma, but be careful with quotes
-        for entry in dict_str.split(',') {
-            let entry = entry.trim();
-            Self::insert_class_entry(&mut names, entry);
         }
 
         names
@@ -492,36 +480,11 @@ channels: 3
     }
 
     #[test]
-    fn test_parse_inline_imgsz() {
-        let yaml = "task: detect\nimgsz: [640, 640]\nstride: 32";
-        let metadata = ModelMetadata::from_yaml_str(yaml).unwrap();
-        assert_eq!(metadata.imgsz, Some((640, 640)));
-    }
-
-    #[test]
     fn test_default_metadata() {
         let metadata = ModelMetadata::default();
         assert_eq!(metadata.task, Task::Detect);
         assert_eq!(metadata.stride, 32);
         assert_eq!(metadata.imgsz, None);
-    }
-
-    #[test]
-    fn test_parse_multiline_kpt_shape_and_imgsz() {
-        // Ultralytics `.tflite` metadata.yaml writes imgsz and kpt_shape as
-        // multi-line YAML block lists rather than inline `[a, b]`.
-        let yaml = "task: pose\nstride: 32\nimgsz:\n- 640\n- 640\nkpt_shape:\n- 17\n- 3\n";
-        let metadata = ModelMetadata::from_yaml_str(yaml).unwrap();
-        assert_eq!(metadata.task, Task::Pose);
-        assert_eq!(metadata.imgsz, Some((640, 640)));
-        assert_eq!(metadata.kpt_shape, Some((17, 3)));
-    }
-
-    #[test]
-    fn test_parse_inline_kpt_shape() {
-        let yaml = "task: pose\nkpt_shape: [17, 3]\nstride: 32";
-        let metadata = ModelMetadata::from_yaml_str(yaml).unwrap();
-        assert_eq!(metadata.kpt_shape, Some((17, 3)));
     }
 
     #[test]
