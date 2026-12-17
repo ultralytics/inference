@@ -378,9 +378,11 @@ impl Tracker {
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
         let (reid, still) = (self.reid.take(), self.still);
-        let classes = self.ultralytics.classes.take();
+        let ut = &mut self.ultralytics;
+        let (classes, nms, conf) = (ut.classes.take(), ut.nms, ut.conf);
         *self = Self::with_reid(self.config.clone(), reid);
-        (self.still, self.ultralytics.classes) = (still, classes);
+        let ut = &mut self.ultralytics;
+        (self.still, ut.classes, ut.nms, ut.conf) = (still, classes, nms, conf);
     }
 
     /// Set the frame rate of the source, which `Ultralytics Tracker` uses to turn `max_age`
@@ -396,42 +398,51 @@ impl Tracker {
         self.gap = frames.max(1) as f64;
     }
 
-    /// Mark the source as still images, where `Ultralytics Tracker` keeps the detections without
-    /// ids when it has no track to show, as Ultralytics does for images that do not persist.
+    /// Mark the source as still images, which have no track history: `Ultralytics Tracker` keeps
+    /// their detections without ids, as Ultralytics does for images that do not persist.
     pub const fn set_still(&mut self, still: bool) {
         self.still = still;
     }
 
     /// Set `config` up for this tracker and return the NMS `IoU` of [`Tracker::loose_iou`] and
-    /// whether to sample the finest `embed` feature map into [`Results::feats`]. With those
-    /// features `Ultralytics Tracker` also takes faint detections on video and every class as
-    /// crowd evidence, tracking only `classes`, as Ultralytics does. Tiling merges without them.
+    /// whether to sample the finest `embed` feature map into [`Results::feats`]. On detection
+    /// models `Ultralytics Tracker` also takes faint detections on video and every class as crowd
+    /// evidence, tracking only `classes`, and recovers boxes NMS dropped, as Ultralytics does.
+    /// Tiling merges without the classes and the recovery.
     pub fn configure(
         &mut self,
         config: &mut InferenceConfig,
         metadata: &ModelMetadata,
     ) -> (Option<f32>, bool) {
-        let features = self.config.tracker_type == TrackerType::UltralyticsTracker
-            && self.config.with_reid
-            && metadata.embed > 0
-            && config.tile.is_none();
-        let detect = features && metadata.task == Task::Detect;
-        if detect && !self.still && config.confidence_threshold <= self.config.track_low_thresh {
+        let ultralytics = self.config.tracker_type == TrackerType::UltralyticsTracker;
+        let features =
+            ultralytics && self.config.with_reid && metadata.embed > 0 && config.tile.is_none();
+        let detect = ultralytics && metadata.task == Task::Detect;
+        // The scene is measured below `conf`, which still decides which boxes start or show tracks.
+        self.ultralytics.conf = f64::from(config.confidence_threshold);
+        if detect && !self.still {
             config.confidence_threshold =
                 (config.confidence_threshold).min(ultralytics_tracker::RECOVERY_FLOOR);
         }
-        self.ultralytics.classes = (config.classes.take_if(|_| detect))
+        let untiled = detect && config.tile.is_none();
+        self.ultralytics.nms = untiled.then_some((f64::from(config.iou_threshold), config.max_det));
+        self.ultralytics.classes = (config.classes.take_if(|_| untiled))
             .map(|c| (c, std::mem::replace(&mut config.max_det, usize::MAX)));
-        (self.loose_iou(metadata), features)
+        let loose = self.loose_iou(metadata).filter(|_| !ultralytics || untiled);
+        (loose, features)
     }
 
-    /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`:
-    /// `TrackTrack` recovers boxes from it on NMS detection and OBB models, like Ultralytics.
+    /// The NMS `IoU` of the looser pass to pass [`Tracker::update`] for a model with `metadata`,
+    /// like Ultralytics: `TrackTrack` recovers boxes from it on NMS detection and OBB models, and
+    /// `Ultralytics Tracker` from every box before NMS on NMS detection models.
     #[must_use]
     pub fn loose_iou(&self, metadata: &ModelMetadata) -> Option<f32> {
-        let nms = matches!(metadata.task, Task::Detect | Task::Obb) && !metadata.end2end;
-        (self.config.tracker_type == TrackerType::TrackTrack && nms && !metadata.is_detr())
-            .then_some(0.95)
+        let nms = !metadata.end2end && !metadata.is_detr();
+        match (self.config.tracker_type, metadata.task) {
+            (TrackerType::TrackTrack, Task::Detect | Task::Obb) if nms => Some(0.95),
+            (TrackerType::UltralyticsTracker, Task::Detect) if nms => Some(1.0),
+            _ => None,
+        }
     }
 
     /// Track the detections of the next frame.
@@ -444,8 +455,8 @@ impl Tracker {
     /// depth or classification are left as they are.
     ///
     /// `loose` is the same frame postprocessed with the NMS `IoU` of [`Tracker::loose_iou`], from
-    /// which `TrackTrack` also matches the boxes the NMS dropped, as Ultralytics does for NMS
-    /// models. Pass `None` when [`Tracker::loose_iou`] is `None`.
+    /// which `TrackTrack` and `Ultralytics Tracker` also match the boxes the NMS dropped, as
+    /// Ultralytics does for NMS models. Pass `None` when [`Tracker::loose_iou`] is `None`.
     ///
     /// Returns the rows of `result` before the update that its rows now are, for data kept
     /// outside it, or `None` when `result` is unchanged.
@@ -476,7 +487,7 @@ impl Tracker {
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
         if kind == TrackerType::UltralyticsTracker {
-            return Ok(self.step_ultralytics(result, &rows, warp, feats.as_ref()));
+            return Ok(self.step_ultralytics(result, &rows, warp, feats.as_ref(), loose));
         }
 
         // High and low score rows; `TrackTrack` keeps degenerate boxes, the others drop them
@@ -558,15 +569,31 @@ impl Tracker {
         Some(show(result, &shown))
     }
 
-    /// Track the rows of `result` with `Ultralytics Tracker`, which shows only the confirmed ones.
+    /// Track the rows of `result` with `Ultralytics Tracker`, which shows only the confirmed ones,
+    /// and the boxes of `loose` that NMS dropped.
     fn step_ultralytics(
         &mut self,
         result: &mut Results,
         rows: &[Row],
         warp: Option<Warp>,
         feats: Option<&Array2<f32>>,
+        loose: Option<&Results>,
     ) -> Option<Vec<usize>> {
+        if self.still {
+            // Still images keep their detections without ids, of the requested classes only.
+            let (c, max_det) = self.ultralytics.classes.as_ref()?;
+            let idx: Vec<usize> = (0..rows.len())
+                .filter(|&i| c.contains(&(rows[i].3 as usize)))
+                .take(*max_det)
+                .collect();
+            keep_rows(result, &idx);
+            return Some(idx);
+        }
         let boxes = xyxy_rows(result);
+        let all = loose.and_then(|l| {
+            let b = l.boxes.as_ref()?;
+            Some((xyxy_rows(l), b.conf().to_vec(), b.cls().to_vec()))
+        });
         let conf: Vec<f32> = rows.iter().map(|r| r.2).collect();
         let cls: Vec<f32> = rows.iter().map(|r| r.3).collect();
         let c = &self.config;
@@ -584,32 +611,26 @@ impl Tracker {
             self.frame_dt * gap,
             limits,
             feats.map(|f| (f, rows.iter().all(|r| r.1.is_none()))),
+            all.as_ref()
+                .map(|(b, c, l)| (b.as_slice(), c.as_slice(), l.as_slice())),
         );
-        if hits.is_empty() && self.still {
-            // Still images keep their detections without ids, of the requested classes only.
-            let (c, max_det) = self.ultralytics.classes.as_ref()?;
-            let idx: Vec<usize> = (0..rows.len())
-                .filter(|&i| c.contains(&(rows[i].3 as usize)))
-                .take(*max_det)
-                .collect();
-            keep_rows(result, &idx);
-            return Some(idx);
-        }
         let shown: Vec<Shown> = hits
             .iter()
             .map(|h| {
-                let (xywh, angle, score, cls) = rows[h.idx];
+                // A recovered box has no row of its own and takes the last one, like index -1 does.
+                let idx = h.idx.unwrap_or(rows.len() - 1);
+                let (xywh, angle, _, _) = rows[idx];
                 // An OBB keeps its size and angle and takes the filtered center of its bounds.
-                let [x1, y1, x2, y2] = boxes[h.idx];
+                let [x1, y1, x2, y2] = boxes[idx];
                 let [fx1, fy1, fx2, fy2] = h.xyxy;
                 Shown {
-                    idx: h.idx,
+                    idx,
                     xyxy: h.xyxy,
                     xywha: angle.map(|a| {
                         let (dx, dy) = ((fx1 + fx2 - x1 - x2) / 2.0, (fy1 + fy2 - y1 - y2) / 2.0);
                         [xywh[0] + dx, xywh[1] + dy, xywh[2], xywh[3], a]
                     }),
-                    tail: [h.id as f32, score, cls],
+                    tail: [h.id as f32, h.score, h.cls],
                 }
             })
             .collect();
@@ -740,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ultralytics_tracker_detects_fainter_boxes_on_video_with_features_only() {
+    fn test_ultralytics_tracker_detects_fainter_boxes_on_video_only() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         let mut metadata = ModelMetadata {
             embed: 1,
@@ -753,11 +774,15 @@ mod tests {
             (config.confidence_threshold, features)
         };
         assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.065).abs() < 1e-6);
-        assert!((conf(&mut tracker, 0.25, &metadata, None).0 - 0.25).abs() < 1e-6);
+        // A higher `conf` still decides which boxes start or show tracks.
+        assert!((conf(&mut tracker, 0.25, &metadata, None).0 - 0.065).abs() < 1e-6);
+        assert!((tracker.ultralytics.conf - 0.25).abs() < 1e-6);
         assert!(conf(&mut tracker, 0.1, &metadata, None).1);
-        assert!((conf(&mut tracker, 0.1, &metadata, Some(2)).0 - 0.1).abs() < 1e-6);
+        // Tiles and models without features take them too, without sampling features.
+        let tiled = conf(&mut tracker, 0.1, &metadata, Some(2));
+        assert!((tiled.0 - 0.065).abs() < 1e-6 && !tiled.1);
         metadata.embed = 0;
-        assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.1).abs() < 1e-6);
+        assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.065).abs() < 1e-6);
         metadata.embed = 1;
         tracker.set_still(true);
         assert!((conf(&mut tracker, 0.1, &metadata, None).0 - 0.1).abs() < 1e-6);
@@ -801,12 +826,12 @@ mod tests {
     fn test_tracker_reset_forgets_tracks_but_keeps_the_still_flag() {
         let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
         tracker.set_fps(60.0);
-        tracker.set_still(true);
         for _ in 0..4 {
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
             tracker.update(&mut r, None).unwrap();
         }
         assert!(!tracker.ultralytics.is_empty());
+        tracker.set_still(true);
         tracker.reset();
         assert!(tracker.ultralytics.is_empty());
         assert_eq!(tracker.frame_id, 0);

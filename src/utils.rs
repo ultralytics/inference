@@ -155,6 +155,10 @@ pub(crate) fn nms_sorted_per_class(
     if n == 0 || max_det == 0 {
         return Vec::new();
     }
+    // No overlap is above 1, so nothing is suppressed.
+    if iou_threshold >= 1.0 {
+        return (0..n.min(max_det)).collect();
+    }
 
     let mut x1 = Vec::with_capacity(n);
     let mut y1 = Vec::with_capacity(n);

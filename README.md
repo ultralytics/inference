@@ -254,7 +254,7 @@ ultralytics-inference predict
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.70 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.71 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n summary: 80 classes, imgsz=(640, 640)
 
@@ -274,7 +274,7 @@ ultralytics-inference predict --task segment
 ```text
 WARNING ⚠️ 'model' argument is missing. Using default '--model=yolo26n-seg.onnx'.
 WARNING ⚠️ 'source' argument is missing. Using default images: https://ultralytics.com/images/bus.jpg, https://ultralytics.com/images/zidane.jpg
-Ultralytics Inference 0.0.70 🚀 Rust ONNX FP32 CPU
+Ultralytics Inference 0.0.71 🚀 Rust ONNX FP32 CPU
 Using ONNX Runtime CPUExecutionProvider
 YOLO26n-seg summary: 80 classes, imgsz=(640, 640)
 
@@ -308,6 +308,9 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ul
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
 `ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
 `model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+On detection models that run NMS outside the graph, `ultralytics-tracker` can also give a recently seen ID back the box
+that NMS removed under an overlapping neighbor, as Ultralytics does. Tiled inference skips this. On video, `--conf` decides
+which boxes start or show a track. With detection models, weaker boxes still help it read the scene.
 
 `ultralytics-tracker` matches by motion alone, and also by detector appearance when the model was exported with `embed=1`
 (`ultralytics>=8.4.234`), which appends the finest Detect feature map as the last output. ONNX and OpenVINO IR models are supported:
@@ -414,7 +417,7 @@ Add to your `Cargo.toml` (choose one):
 ```toml
 # Stable release from crates.io
 [dependencies]
-ultralytics-inference = "0.0.70"
+ultralytics-inference = "0.0.71"
 ```
 
 ```toml
@@ -753,7 +756,7 @@ Each accelerator feature links a prebuilt ONNX Runtime containing that provider.
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.70", features = ["coreml", "xnnpack"] }
+ultralytics-inference = { version = "0.0.71", features = ["coreml", "xnnpack"] }
 ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 ```
 
