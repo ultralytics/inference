@@ -1,6 +1,6 @@
 // Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-//! Track objects across the frames of a video, like Ultralytics `model.track()`.
+//! Track objects across the frames of a video with the Ultralytics Tracker.
 //!
 //! Takes an optional video path or URL, then an optional tracker name or YAML file. Run it
 //! (auto-downloads `yolo26n.onnx` and streams a sample video):
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "ultralytics-tracker.yaml".to_string());
     let mut model = YOLOModel::load("yolo26n.onnx")?;
 
-    // Tracks carry over from frame to frame, like `persist=True` in Ultralytics.
+    // Tracks carry over from frame to frame.
     for frame in SourceIterator::new(Source::from(video.as_str()))? {
         let (image, meta) = frame?;
         let results = model.track_image(&image, meta.path, &tracker)?;
