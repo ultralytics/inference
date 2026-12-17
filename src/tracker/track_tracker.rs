@@ -27,7 +27,6 @@ impl Track {
         self.id = id;
         self.smooth_feat.clone_from(&self.curr_feat);
         self.record(frame, self.xyxy(), DELTA_T as usize + 1);
-        self.tracklet_len = 0;
         self.state = if min_track_len <= 1 {
             State::Tracked
         } else {
