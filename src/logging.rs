@@ -30,7 +30,7 @@ macro_rules! info {
 macro_rules! warn {
     ($($arg:tt)*) => {{
         use colored::Colorize;
-        eprintln!("{} {}", "WARNING ⚠️ ".yellow().bold(), format!($($arg)*));
+        eprintln!("{} {}", "WARNING ⚠️".yellow().bold(), format!($($arg)*));
     }};
 }
 
