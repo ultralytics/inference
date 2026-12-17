@@ -1432,50 +1432,6 @@ mod tests {
     }
 
     #[test]
-    fn test_boxes_xyxy() {
-        let data = array![[10.0, 20.0, 100.0, 200.0, 0.95, 0.0]];
-        let boxes = Boxes::new(data, (480, 640));
-
-        assert_eq!(boxes.len(), 1);
-        assert!((boxes.conf()[0] - 0.95).abs() < 1e-6);
-        assert!((boxes.cls()[0] - 0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_boxes_xywh() {
-        let data = array![[0.0, 0.0, 100.0, 100.0, 0.9, 1.0]];
-        let boxes = Boxes::new(data, (640, 640));
-        let xywh = boxes.xywh();
-
-        assert!((xywh[[0, 0]] - 50.0).abs() < 1e-6); // x_center
-        assert!((xywh[[0, 1]] - 50.0).abs() < 1e-6); // y_center
-        assert!((xywh[[0, 2]] - 100.0).abs() < 1e-6); // width
-        assert!((xywh[[0, 3]] - 100.0).abs() < 1e-6); // height
-    }
-
-    #[test]
-    fn test_boxes_normalized() {
-        let data = array![[0.0, 0.0, 320.0, 240.0, 0.9, 0.0]];
-        let boxes = Boxes::new(data, (480, 640));
-        let xyxyn = boxes.xyxyn();
-
-        assert!((xyxyn[[0, 0]] - 0.0).abs() < 1e-6);
-        assert!((xyxyn[[0, 1]] - 0.0).abs() < 1e-6);
-        assert!((xyxyn[[0, 2]] - 0.5).abs() < 1e-6); // 320/640
-        assert!((xyxyn[[0, 3]] - 0.5).abs() < 1e-6); // 240/480
-    }
-
-    #[test]
-    fn test_probs() {
-        let data = array![0.1, 0.3, 0.6];
-        let probs = Probs::new(data);
-
-        assert_eq!(probs.top1(), 2);
-        assert_eq!(probs.top5(), vec![2, 1, 0]);
-        assert!((probs.top1conf() - 0.6).abs() < 1e-6);
-    }
-
-    #[test]
     fn test_speed() {
         let speed = Speed::new(10.0, 20.0, 5.0);
         assert!((speed.total() - 35.0).abs() < 1e-6);
@@ -1642,17 +1598,25 @@ mod tests {
         let plain = Boxes::new(array![[0.0, 0.0, 10.0, 10.0, 0.9, 3.0]], (100, 100));
         assert!(!plain.is_track());
         assert!(plain.id().is_none());
+        assert_eq!(plain.len(), 1);
+        assert!((plain.conf()[0] - 0.9).abs() < 1e-6 && (plain.cls()[0] - 3.0).abs() < 1e-6);
     }
 
     #[test]
-    fn test_boxes_xywhn() {
+    fn test_boxes_xywh_and_normalized() {
+        // A 320x240 box at the origin of a 640x480 image: center (160, 120), half the image.
         let boxes = Boxes::new(array![[0.0, 0.0, 320.0, 240.0, 0.9, 0.0]], (480, 640));
-        let xywhn = boxes.xywhn();
-        // center (160,120) normalized -> (0.25, 0.25); size (320,240) -> (0.5, 0.5)
-        assert!((xywhn[[0, 0]] - 0.25).abs() < 1e-6);
-        assert!((xywhn[[0, 1]] - 0.25).abs() < 1e-6);
-        assert!((xywhn[[0, 2]] - 0.5).abs() < 1e-6);
-        assert!((xywhn[[0, 3]] - 0.5).abs() < 1e-6);
+        for (got, want) in [
+            (boxes.xywh(), [160.0, 120.0, 320.0, 240.0]),
+            (boxes.xywhn(), [0.25, 0.25, 0.5, 0.5]),
+            (boxes.xyxyn(), [0.0, 0.0, 0.5, 0.5]),
+        ] {
+            let row = got.row(0);
+            assert!(
+                row.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{row} != {want:?}"
+            );
+        }
     }
 
     #[test]

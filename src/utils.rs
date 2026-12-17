@@ -200,11 +200,9 @@ pub(crate) fn nms_sorted_per_class(
         while j < n {
             if n - j >= 8 {
                 if (0..8).any(|k| classes[j + k] == ac && !suppressed[j + k]) {
-                    let bx1 = f32x8::from_array(x1[j..j + 8].try_into().expect("chunk of 8"));
-                    let by1 = f32x8::from_array(y1[j..j + 8].try_into().expect("chunk of 8"));
-                    let bx2 = f32x8::from_array(x2[j..j + 8].try_into().expect("chunk of 8"));
-                    let by2 = f32x8::from_array(y2[j..j + 8].try_into().expect("chunk of 8"));
-                    let ba = f32x8::from_array(areas[j..j + 8].try_into().expect("chunk of 8"));
+                    let lanes =
+                        |v: &[f32]| f32x8::from_array(v[j..j + 8].try_into().expect("chunk of 8"));
+                    let [bx1, by1, bx2, by2, ba] = [&x1, &y1, &x2, &y2, &areas].map(|v| lanes(v));
 
                     let ix1 = ax1.max(bx1);
                     let iy1 = ay1.max(by1);
