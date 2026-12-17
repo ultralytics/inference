@@ -834,26 +834,22 @@ export async function annotate(
 
   ctx.drawImage(bitmap as CanvasImageSource, 0, 0, width, height);
 
-  // Segment: composite the translucent colored mask overlay from the engine.
-  const overlay = results.masks;
-  if (overlay && overlay.length === width * height * 4) {
+  // Composite an engine RGBA overlay over the frame at `alpha`, if it matches the frame size.
+  const blend = (rgba: Uint8Array | undefined, alpha: number) => {
+    if (!rgba || rgba.length !== width * height * 4) return;
     const tmp = makeCanvas(width, height);
-    get2d(tmp).putImageData(new ImageData(new Uint8ClampedArray(overlay), width, height), 0, 0);
+    get2d(tmp).putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    ctx.globalAlpha = alpha;
     ctx.drawImage(tmp as CanvasImageSource, 0, 0, width, height);
-  }
-
+    ctx.globalAlpha = 1;
+  };
+  // Segment: the translucent colored mask overlay, drawn as is.
+  blend(results.masks, 1);
   // Depth: the engine returns the opaque colorized depth map, blended over the frame here
   // at `depthAlpha` (default 0.6; pass 1 for the raw map, 0 for none). Like the segment
   // overlay above, this assumes an opaque source (photo/camera/video frame): a source with
   // transparent pixels keeps that transparency through the blend.
-  const depth = results.depth;
-  if (depth && depth.length === width * height * 4) {
-    const tmp = makeCanvas(width, height);
-    get2d(tmp).putImageData(new ImageData(new Uint8ClampedArray(depth), width, height), 0, 0);
-    ctx.globalAlpha = options?.depthAlpha ?? 0.6;
-    ctx.drawImage(tmp as CanvasImageSource, 0, 0, width, height);
-    ctx.globalAlpha = 1;
-  }
+  blend(results.depth, options?.depthAlpha ?? 0.6);
 
   const lineWidth = options?.lineWidth ?? Math.max(2, Math.round(width / 320));
   const fontSize = Math.max(12, Math.round(width / 40));

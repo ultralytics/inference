@@ -221,11 +221,7 @@ impl JsResults {
                 overlay
             },
             semantic_mask: r.semantic_mask.as_ref().map_or_else(Vec::new, |sem| {
-                let mut bytes = Vec::with_capacity(sem.data.len() * 2);
-                for &v in &sem.data {
-                    bytes.extend_from_slice(&v.to_le_bytes());
-                }
-                bytes
+                sem.data.iter().flat_map(|v| v.to_le_bytes()).collect()
             }),
             depth: build_depth_overlay(r, colormap, viz, depth_range),
             depth_range: depth_range.map(|(lo, hi)| [lo, hi]),
@@ -306,23 +302,22 @@ fn build_semantic_overlay(r: &Results) -> Vec<u8> {
     let (h, w) = (r.orig_shape.0 as usize, r.orig_shape.1 as usize);
 
     // Semantic: per-pixel class map, blended 50/50 like the native renderer.
-    if let Some(sem) = &r.semantic_mask {
-        if sem.data.dim() != (h, w) {
-            return Vec::new();
+    let Some(sem) = r
+        .semantic_mask
+        .as_ref()
+        .filter(|sem| sem.data.dim() == (h, w))
+    else {
+        return Vec::new();
+    };
+    let mut buf = vec![0u8; w * h * 4];
+    // Row-major like `buf`; filtered-out classes carry the IGNORE sentinel and stay transparent.
+    for (px, &cls) in buf.as_chunks_mut::<4>().0.iter_mut().zip(&sem.data) {
+        if cls != SemanticMask::IGNORE {
+            let c = Color::for_class(&r.colors, cls as usize);
+            *px = [c.0, c.1, c.2, 128];
         }
-        let mut buf = vec![0u8; w * h * 4];
-        // Row-major like `buf`; filtered-out classes carry the IGNORE sentinel and stay
-        // transparent.
-        for (px, &cls) in buf.as_chunks_mut::<4>().0.iter_mut().zip(&sem.data) {
-            if cls != SemanticMask::IGNORE {
-                let c = Color::for_class(&r.colors, cls as usize);
-                *px = [c.0, c.1, c.2, 128];
-            }
-        }
-        return buf;
     }
-
-    Vec::new()
+    buf
 }
 
 /// Colorize the depth map into an RGBA overlay (`width*height*4`) with the given
