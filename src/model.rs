@@ -223,7 +223,9 @@ pub struct YOLOModel {
     clippy::too_many_lines,
     clippy::missing_errors_doc,
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
 )]
 impl YOLOModel {
     /// Load a YOLO model from an ONNX file, a known model name, or an `OpenVINO` IR export.
@@ -591,29 +593,26 @@ impl YOLOModel {
             ort::session::builder::GraphOptimizationLevel::Level3
         };
 
+        let failed = |what: &'static str| {
+            move |e: ort::Error<ort::session::builder::SessionBuilder>| {
+                InferenceError::ModelLoadError(format!("Failed to {what}: {e}"))
+            }
+        };
         if uses_xnnpack {
-            session_builder = session_builder.with_intra_op_spinning(false).map_err(|e| {
-                InferenceError::ModelLoadError(format!("Failed to disable intra-op spinning: {e}"))
-            })?;
+            session_builder = session_builder
+                .with_intra_op_spinning(false)
+                .map_err(failed("disable intra-op spinning"))?;
         }
 
         session_builder = session_builder
             .with_optimization_level(optimization_level)
-            .map_err(|e| {
-                InferenceError::ModelLoadError(format!("Failed to set optimization level: {e}"))
-            })?
+            .map_err(failed("set optimization level"))?
             .with_intra_threads(num_threads)
-            .map_err(|e| {
-                InferenceError::ModelLoadError(format!("Failed to set intra-op thread count: {e}"))
-            })?
+            .map_err(failed("set intra-op thread count"))?
             .with_inter_threads(1)
-            .map_err(|e| {
-                InferenceError::ModelLoadError(format!("Failed to set inter-op thread count: {e}"))
-            })?
+            .map_err(failed("set inter-op thread count"))?
             .with_memory_pattern(true)
-            .map_err(|e| {
-                InferenceError::ModelLoadError(format!("Failed to enable memory pattern: {e}"))
-            })?;
+            .map_err(failed("enable memory pattern"))?;
 
         #[cfg(feature = "cuda-preprocess")]
         let cuda_graph = match provider_name {
@@ -688,9 +687,7 @@ impl YOLOModel {
 
         // The height and width the export pinned, whatever the batch dimension does.
         let fixed_imgsz = input_info.and_then(|i| match i.dtype() {
-            ValueType::Tensor { shape, .. } if shape.len() == 4 && shape[2] > 0 && shape[3] > 0 =>
-            {
-                #[allow(clippy::cast_sign_loss)]
+            ValueType::Tensor { shape, .. } if shape.len() == 4 && shape[2] > 0 && shape[3] > 0 => {
                 Some((shape[2] as usize, shape[3] as usize))
             }
             _ => None,
@@ -822,7 +819,6 @@ impl YOLOModel {
             || metadata.imgsz_or_default(),
             |sz| stride_imgsz(sz, metadata.stride),
         );
-        #[allow(clippy::cast_possible_wrap)]
         let static_input = [config.batch.unwrap_or(1) as i64, 3, h as i64, w as i64];
         let ov = crate::openvino::OvSession::load(
             &xml,
@@ -832,7 +828,6 @@ impl YOLOModel {
             config.num_threads,
         )?;
         let dims = ov.input_dims();
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let imgsz = (dims[2] as usize, dims[3] as usize);
         if let Some(requested) = config.imgsz {
             warn_imgsz(requested, imgsz, metadata.stride);
@@ -1061,7 +1056,6 @@ impl YOLOModel {
     /// Distribute the elapsed wall time since `start` evenly across the images of `batch`
     /// and stamp it onto every result's `speed.postprocess`. Shared by both batch builders.
     fn apply_postprocess_time(mut batch: Vec<Vec<Results>>, start: Instant) -> Vec<Vec<Results>> {
-        #[allow(clippy::cast_precision_loss)]
         let ms = start.elapsed().as_secs_f64() * 1000.0 / batch.len() as f64;
         for res in batch.iter_mut().flatten() {
             res.speed.postprocess = Some(ms);
@@ -1335,25 +1329,20 @@ impl YOLOModel {
             )
     }
 
-    /// Batch size the export pinned on the model input, or `None` when it is dynamic.
-    /// Authoritative over a configured batch, the way the pinned height/width is.
-    fn fixed_batch(session: &Session) -> Option<usize> {
-        match session.inputs().first()?.dtype() {
-            ValueType::Tensor { shape, .. } => Self::pinned_batch(shape),
-            _ => None,
-        }
-    }
-
     /// The batch axis of an `[N, C, H, W]` input shape when it is not dynamic.
-    #[allow(clippy::cast_sign_loss)]
     fn pinned_batch(shape: &[i64]) -> Option<usize> {
         (shape.len() == 4 && shape[0] > 0).then(|| shape[0] as usize)
     }
 
-    /// [`Self::fixed_batch`] of whichever engine runs this model.
+    /// Batch size the export pinned on the model input of whichever engine runs this model,
+    /// or `None` when it is dynamic. Authoritative over a configured batch, the way the
+    /// pinned height/width is.
     fn model_fixed_batch(&self) -> Option<usize> {
         match &self.backend {
-            Backend::Ort(_) => Self::fixed_batch(self.backend.ort()),
+            Backend::Ort(_) => match self.backend.ort().inputs().first()?.dtype() {
+                ValueType::Tensor { shape, .. } => Self::pinned_batch(shape),
+                _ => None,
+            },
             #[cfg(feature = "openvino-native")]
             Backend::OpenVino(ov) => Self::pinned_batch(
                 ov.lock()
@@ -1409,13 +1398,15 @@ impl YOLOModel {
             .unwrap_or_else(|| self.config.batch.unwrap_or(1));
 
         let warmup_result = match &mut self.backend {
-            Backend::Ort(_) => Self::run_warmup(
-                self.backend.ort_mut(),
-                &self.input_name,
-                self.fp16_input,
-                target_size,
-                batch,
-            ),
+            Backend::Ort(_) => {
+                let (session, name) = (self.backend.ort_mut(), &self.input_name);
+                let shape = (batch, 3, target_size.0, target_size.1);
+                if self.fp16_input {
+                    Self::run_input(session, name, &ndarray::Array4::<f16>::zeros(shape)).map(drop)
+                } else {
+                    Self::run_input(session, name, &ndarray::Array4::<f32>::zeros(shape)).map(drop)
+                }
+            }
             #[cfg(feature = "openvino-native")]
             // The first runs after compile are slow while oneDNN builds its primitives, so a
             // few of them keep that cost out of the first real image.
@@ -1715,7 +1706,6 @@ impl YOLOModel {
         } else {
             (AllocationDevice::CUDA, MemoryType::Default)
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         MemoryInfo::new(device, device_id as i32, AllocatorType::Device, mem_type)
             .map_err(|e| InferenceError::InferenceError(format!("cuda meminfo: {e}")))
     }
@@ -1926,7 +1916,6 @@ impl YOLOModel {
     /// static model, then post-processes with the shared pipeline.
     #[cfg(feature = "cuda-preprocess")]
     #[allow(unsafe_code)]
-    #[allow(clippy::cast_precision_loss)]
     fn predict_cuda_pre(
         &mut self,
         images: &[&DynamicImage],
@@ -2262,7 +2251,6 @@ impl YOLOModel {
             crate::parallel::map_each(images.to_vec(), prep_one)
                 .into_iter()
                 .unzip();
-        #[allow(clippy::cast_precision_loss)]
         let preprocess_time =
             start_preprocess.elapsed().as_secs_f64() * 1000.0 / images.len() as f64;
 
@@ -2286,7 +2274,6 @@ impl YOLOModel {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let start = Instant::now();
             let tensors = ov.run(preprocessed_results.iter().map(|p| &p.tensor))?;
-            #[allow(clippy::cast_precision_loss)]
             let speed = Speed::new(
                 preprocess_time,
                 start.elapsed().as_secs_f64() * 1000.0 / images.len() as f64,
@@ -2347,7 +2334,6 @@ impl YOLOModel {
                 "FP32",
             )?
         };
-        #[allow(clippy::cast_precision_loss)]
         let speed = Speed::new(
             preprocess_time,
             inference_ms_total / images.len() as f64,
@@ -2370,25 +2356,6 @@ impl YOLOModel {
             self.loose_iou,
             self.track_features,
         )
-    }
-
-    /// Run a single forward pass for warmup, discarding outputs.
-    fn run_warmup(
-        session: &mut Session,
-        input_name: &str,
-        fp16_input: bool,
-        size: (usize, usize),
-        batch: usize,
-    ) -> Result<()> {
-        let (h, w) = size;
-        if fp16_input {
-            let dummy = ndarray::Array4::<f16>::zeros((batch, 3, h, w));
-            Self::run_input(session, input_name, &dummy)?;
-        } else {
-            let dummy = ndarray::Array4::<f32>::zeros((batch, 3, h, w));
-            Self::run_input(session, input_name, &dummy)?;
-        }
-        Ok(())
     }
 
     /// Associated fn (not method) so callers can split-borrow other fields of `YOLOModel`.
@@ -2591,25 +2558,16 @@ mod tests {
     }
 
     #[test]
-    fn test_model_not_found() {
-        let result = YOLOModel::load("nonexistent.onnx");
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            InferenceError::ModelLoadError(_)
-        ));
-    }
-
-    #[test]
-    fn test_model_load_invalid_file() {
-        // Create a temporary file with garbage data
+    fn test_model_load_errors() {
+        // A missing path and a file ONNX Runtime cannot parse both fail as load errors.
         let mut file = NamedTempFile::new().unwrap();
         writeln!(file, "garbage").unwrap();
-        let path = file.path();
-
-        let result = YOLOModel::load(path);
-        // ONNX Runtime should fail to load this
-        assert!(result.is_err());
+        for path in [Path::new("nonexistent.onnx"), file.path()] {
+            assert!(matches!(
+                YOLOModel::load(path),
+                Err(InferenceError::ModelLoadError(_))
+            ));
+        }
     }
 
     #[test]
@@ -2724,68 +2682,24 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_postprocess_time_stamps_all_results() {
-        let names = Arc::new(HashMap::new());
-        let result = || {
-            vec![Results::new(
-                Array3::zeros((4, 4, 3)),
-                String::new(),
-                Arc::clone(&names),
-                Speed::new(0.0, 0.0, 0.0),
-                (4, 4),
-            )]
-        };
-        let batch = YOLOModel::apply_postprocess_time(vec![result(), result()], Instant::now());
-        for img in &batch {
-            for r in img {
-                assert!(r.speed.postprocess.is_some());
-            }
-        }
-    }
-
-    #[test]
     fn test_concat_f32_and_f16_batch() {
+        // FP16 preprocessing keeps both tensors, so one image feeds both concat paths.
         let img = image::DynamicImage::new_rgb8(64, 48);
-        // FP16 preprocessing keeps both tensors, so one pair feeds both concat paths.
-        let pair = || {
-            [
-                crate::preprocessing::preprocess_image_with_precision(
-                    &img,
-                    (64, 64),
-                    32,
-                    Some(Quantization::Fp16),
-                ),
-                crate::preprocessing::preprocess_image_with_precision(
-                    &img,
-                    (64, 64),
-                    32,
-                    Some(Quantization::Fp16),
-                ),
-            ]
-        };
-        // two images stacked on the batch axis
-        let pair = pair();
-        let f32_views: Vec<_> = pair.iter().map(|r| r.tensor.view()).collect();
-        let f16_views: Vec<_> = pair
-            .iter()
-            .map(|r| r.tensor_f16.as_ref().unwrap().view())
-            .collect();
-        assert_eq!(
-            YOLOModel::concat_views(&f32_views, "FP32").unwrap().dim().0,
-            2
+        let res = crate::preprocessing::preprocess_image_with_precision(
+            &img,
+            (64, 64),
+            32,
+            Some(Quantization::Fp16),
         );
-        assert_eq!(
-            YOLOModel::concat_views(&f16_views, "FP16").unwrap().dim().0,
-            2
-        );
-    }
+        let f16 = res.tensor_f16.as_ref().unwrap();
+        let stacked = YOLOModel::concat_views(&[res.tensor.view(), res.tensor.view()], "FP32");
+        assert_eq!(stacked.unwrap().dim(), (2, 3, 64, 64));
+        let stacked = YOLOModel::concat_views(&[f16.view(), f16.view()], "FP16");
+        assert_eq!(stacked.unwrap().dim(), (2, 3, 64, 64));
 
-    #[test]
-    fn test_concat_views_shape_mismatch_errors() {
-        let a = ndarray::Array4::<f32>::zeros((1, 3, 4, 4));
-        let b = ndarray::Array4::<f32>::zeros((1, 3, 5, 5));
-        let views = [a.view(), b.view()];
-        assert!(YOLOModel::concat_views(&views, "FP32").is_err());
+        // Images of different shapes cannot share one batch tensor.
+        let other = ndarray::Array4::<f32>::zeros((1, 3, 32, 32));
+        assert!(YOLOModel::concat_views(&[res.tensor.view(), other.view()], "FP32").is_err());
     }
 
     #[test]

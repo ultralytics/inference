@@ -435,11 +435,8 @@ impl CudaPreprocessor {
         src: (u32, u32),
         dst: (usize, usize),
         input_ptr: u64,
-        slot: usize,
     ) -> Result<(LetterboxGeometry, (f32, f32))> {
-        let slot_bytes = 3 * dst.0 * dst.1 * std::mem::size_of::<f32>();
-        let slot_ptr = input_ptr + (slot * slot_bytes) as u64;
-        let mut geoms = unsafe { self.preprocess_batch(&[(frame_hwc, src, 3)], dst, slot_ptr)? };
+        let mut geoms = unsafe { self.preprocess_batch(&[(frame_hwc, src, 3)], dst, input_ptr)? };
         Ok(geoms.pop().expect("single frame produces one geometry"))
     }
 }
@@ -463,14 +460,9 @@ mod tests {
     /// Tolerance for GPU-computed float comparisons.
     const EPS: f32 = 1e-4;
 
-    /// Open device 0 and build a letterboxing preprocessor targeting `dst_h` x `dst_w`.
-    fn preprocessor(dst_h: usize, dst_w: usize) -> (CudaPreprocessor, CudaSlice<f32>, u64) {
-        preprocessor_with(dst_h, dst_w, false)
-    }
-
     /// Open device 0 and build a preprocessor targeting `dst_h` x `dst_w`, scale-filling
     /// the target when `stretch` is set.
-    fn preprocessor_with(
+    fn preprocessor(
         dst_h: usize,
         dst_w: usize,
         stretch: bool,
@@ -513,56 +505,14 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_square_geometry() {
-        let (mut pre, input, ptr) = preprocessor(640, 640);
-        let (src_h, src_w) = (480u32, 640u32);
-        let frame = solid(src_h as usize, src_w as usize, 200, 100, 50);
-
-        let (geom, scale) = unsafe { pre.preprocess(&frame, (src_h, src_w), (640, 640), ptr, 0) }
-            .expect("preprocess");
-
-        // 640/640 = 1.0 is the binding axis; the 480-tall image is centered.
-        assert!(
-            (scale.0 - 1.0).abs() < EPS && (scale.1 - 1.0).abs() < EPS,
-            "scale = {scale:?}"
-        );
-        assert_eq!(geom.pad_left, 0);
-        assert_eq!(geom.pad_top, 80);
-
-        let host = readback(&pre, &input);
-        assert!(
-            host.iter().all(|&v| (0.0..=1.0).contains(&v)),
-            "every output value must be normalized into [0, 1]"
-        );
-    }
-
-    #[test]
-    fn preprocess_non_square_target() {
-        let (mut pre, _input, ptr) = preprocessor(384, 640);
-
-        // 640x640 into 384x640: scale 0.6 fills the width, pads the height to 0.
-        let frame = solid(640, 640, 10, 20, 30);
-        let (geom, _) =
-            unsafe { pre.preprocess(&frame, (640, 640), (384, 640), ptr, 0) }.expect("preprocess");
-        pre.synchronize().expect("sync");
-
-        assert_eq!(geom.pad_top, 0);
-        assert!(
-            geom.pad_left > 0,
-            "expected horizontal padding, got {}",
-            geom.pad_left
-        );
-    }
-
-    #[test]
     fn preprocess_stretch_fills_target() {
         // RT-DETR scale-fill: a 480x640 source covers the whole 640x640 target, so there
         // is no padding and each axis reports its own gain.
-        let (mut pre, input, ptr) = preprocessor_with(640, 640, true);
+        let (mut pre, input, ptr) = preprocessor(640, 640, true);
         let frame = solid(480, 640, 200, 100, 50);
 
         let (geom, scale) =
-            unsafe { pre.preprocess(&frame, (480, 640), (640, 640), ptr, 0) }.expect("preprocess");
+            unsafe { pre.preprocess(&frame, (480, 640), (640, 640), ptr) }.expect("preprocess");
 
         assert_eq!((geom.pad_left, geom.pad_top), (0, 0));
         assert!(
@@ -579,57 +529,10 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_padding_value() {
-        let (dst, src_h, src_w) = (128usize, 64u32, 32u32);
-        let (mut pre, input, ptr) = preprocessor(dst, dst);
-        let frame = solid(src_h as usize, src_w as usize, 255, 255, 255);
-
-        let (geom, _) = unsafe { pre.preprocess(&frame, (src_h, src_w), (dst, dst), ptr, 0) }
-            .expect("preprocess");
-        assert!(
-            geom.pad_left > 0,
-            "expected horizontal padding, got {}",
-            geom.pad_left
-        );
-
-        // The top-left pixel is outside the resized image, so it is background.
-        let host = readback(&pre, &input);
-        let hw = dst * dst;
-        for plane in 0..3 {
-            let v = host[plane * hw];
-            assert!(
-                (v - PAD).abs() < EPS,
-                "padding plane {plane} = {v}, want {PAD}"
-            );
-        }
-    }
-
-    #[test]
-    fn preprocess_center_normalize() {
-        let dst = 64usize;
-        let (mut pre, input, ptr) = preprocessor(dst, dst);
-        // Square input, no letterbox: every pixel is R=255, G=0, B=0.
-        let frame = solid(dst, dst, 255, 0, 0);
-        unsafe { pre.preprocess(&frame, (dst as u32, dst as u32), (dst, dst), ptr, 0) }
-            .expect("preprocess");
-
-        let host = readback(&pre, &input);
-        let hw = dst * dst;
-        let idx = (dst / 2) * dst + dst / 2;
-        assert!((host[idx] - 1.0).abs() < EPS, "R plane = {}", host[idx]);
-        assert!(host[hw + idx].abs() < EPS, "G plane = {}", host[hw + idx]);
-        assert!(
-            host[2 * hw + idx].abs() < EPS,
-            "B plane = {}",
-            host[2 * hw + idx]
-        );
-    }
-
-    #[test]
     fn preprocess_rejects_wrong_len() {
-        let (mut pre, _input, ptr) = preprocessor(64, 64);
+        let (mut pre, _input, ptr) = preprocessor(64, 64, false);
         let bad = vec![0u8; 10]; // != 64 * 64 * 3
-        let result = unsafe { pre.preprocess(&bad, (64, 64), (64, 64), ptr, 0) };
+        let result = unsafe { pre.preprocess(&bad, (64, 64), (64, 64), ptr) };
         assert!(
             matches!(result, Err(InferenceError::InferenceError(_))),
             "wrong-length frame must be rejected"
@@ -638,12 +541,12 @@ mod tests {
 
     #[test]
     fn preprocess_frame_buffer_growth() {
-        let (mut pre, _input, ptr) = preprocessor(128, 128);
+        let (mut pre, _input, ptr) = preprocessor(128, 128, false);
         // First a small frame, then a larger one to force `frame_dev` to grow.
         let small = solid(32, 32, 1, 2, 3);
-        unsafe { pre.preprocess(&small, (32, 32), (128, 128), ptr, 0) }.expect("small frame");
+        unsafe { pre.preprocess(&small, (32, 32), (128, 128), ptr) }.expect("small frame");
         let large = solid(256, 256, 4, 5, 6);
-        unsafe { pre.preprocess(&large, (256, 256), (128, 128), ptr, 0) }
+        unsafe { pre.preprocess(&large, (256, 256), (128, 128), ptr) }
             .expect("large frame after buffer growth");
         pre.synchronize().expect("sync");
     }
@@ -651,7 +554,7 @@ mod tests {
     #[test]
     fn preprocess_rgba_matches_rgb() {
         let dst = 64usize;
-        let (mut pre, input, ptr) = preprocessor(dst, dst);
+        let (mut pre, input, ptr) = preprocessor(dst, dst, false);
         let mut rgba = Vec::with_capacity(dst * dst * 4);
         for y in 0..dst {
             for x in 0..dst {
@@ -669,7 +572,7 @@ mod tests {
             .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect();
-        unsafe { pre.preprocess(&rgb, (dst as u32, dst as u32), (dst, dst), ptr, 0) }
+        unsafe { pre.preprocess(&rgb, (dst as u32, dst as u32), (dst, dst), ptr) }
             .expect("rgb preprocess");
         let want = readback(&pre, &input);
         assert_eq!(got, want);

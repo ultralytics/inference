@@ -122,21 +122,14 @@ fn parse_device_index(s: &str, full: &str) -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    /// Index-free and legacy names; indexed forms are covered by the display roundtrip.
     #[test]
     fn test_parse_device() {
-        assert_eq!(Device::from_str("cpu").unwrap(), Device::Cpu);
         assert_eq!(Device::from_str("cuda").unwrap(), Device::Cuda(0));
-        assert_eq!(Device::from_str("cuda:0").unwrap(), Device::Cuda(0));
-        assert_eq!(Device::from_str("cuda:1").unwrap(), Device::Cuda(1));
-        assert_eq!(Device::from_str("coreml").unwrap(), Device::CoreMl);
         assert_eq!(Device::from_str("migraphx").unwrap(), Device::MiGraphX(0));
-        assert_eq!(Device::from_str("migraphx:1").unwrap(), Device::MiGraphX(1));
         assert_eq!(Device::from_str("directml").unwrap(), Device::DirectMl(0));
-        assert_eq!(Device::from_str("directml:1").unwrap(), Device::DirectMl(1));
         // OpenVINO takes the PyTorch names, and the older `intel:<type>` names still parse.
         assert_eq!(Device::from_str("xpu").unwrap(), Device::Xpu(0));
-        assert_eq!(Device::from_str("xpu:1").unwrap(), Device::Xpu(1));
-        assert_eq!(Device::from_str("npu").unwrap(), Device::Npu);
         assert_eq!(Device::from_str("intel:cpu").unwrap(), Device::Cpu);
         assert_eq!(Device::from_str("intel:gpu").unwrap(), Device::Xpu(0));
         assert_eq!(Device::from_str("intel:gpu.1").unwrap(), Device::Xpu(1));
