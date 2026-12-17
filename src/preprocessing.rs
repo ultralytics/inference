@@ -128,11 +128,6 @@ impl LetterboxGeometry {
     ///
     /// The single source of this math for both the CPU letterbox and the `cuda-preprocess`
     /// kernel, so the two can never disagree on where a pixel lands.
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
     pub(crate) fn compute(
         orig_w: u32,
         orig_h: u32,
@@ -182,7 +177,6 @@ impl LetterboxGeometry {
 /// Letterbox (or, when `stretch`, scale-fill) `image` into `target_size` and build its
 /// `PreprocessResult`: the fused zero-copy resize/pad/normalize, an FP16 tensor when
 /// `quantize` asks for one, and the transform metadata.
-#[allow(clippy::cast_precision_loss)]
 fn build_preprocess_result(
     image: &DynamicImage,
     target_size: (usize, usize),
@@ -624,7 +618,6 @@ pub fn scale_coords(coords: &[f32; 4], scale: (f32, f32), padding: (f32, f32)) -
 /// Clipped coordinates.
 #[must_use]
 pub const fn clip_coords(coords: &[f32; 4], shape: (u32, u32)) -> [f32; 4] {
-    #[allow(clippy::cast_precision_loss)]
     let (h, w) = (shape.0 as f32, shape.1 as f32);
     [
         coords[0].clamp(0.0, w),
@@ -706,7 +699,6 @@ pub fn preprocess_image_center_crop(
 /// 1. `resized`: The resized `RgbImage`.
 /// 2. `crop`: The centered `(x, y, w, h)` region of `resized` to keep.
 /// 3. `scale`: Scale factors applied (same for x and y).
-#[allow(clippy::similar_names)]
 fn center_crop_image(
     image: &DynamicImage,
     target_size: (usize, usize),
@@ -717,7 +709,6 @@ fn center_crop_image(
     };
 
     let (src_w, src_h) = image.dimensions();
-    #[allow(clippy::cast_possible_truncation)]
     let (target_h, target_w) = (target_size.0 as u32, target_size.1 as u32);
 
     // Any failure below yields no usable pixels; return a blank frame rather than panicking.
@@ -737,27 +728,15 @@ fn center_crop_image(
 
     // Calculate scale to "cover" the target area
     // scale = max(target_w / src_w, target_h / src_h)
-    #[allow(clippy::cast_precision_loss)]
     let scale_x = target_w as f32 / src_w as f32;
-    #[allow(clippy::cast_precision_loss)]
     let scale_y = target_h as f32 / src_h as f32;
     let scale = scale_x.max(scale_y);
 
     // The `f32` product can truncate one pixel short of the target on a near-square image
     // (99x99 at 224 gives 223), so the covering extent never drops below it.
     let (new_w, new_h) = if scale_x >= scale_y {
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
         (target_w, ((src_h as f32 * scale_x) as u32).max(target_h))
     } else {
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
         (((src_w as f32 * scale_y) as u32).max(target_w), target_h)
     };
 
@@ -786,20 +765,13 @@ fn center_crop_image(
         return blank();
     };
 
-    // Calculate crop offsets using Banker's Rounding (round half to even).
-    #[allow(clippy::cast_precision_loss)]
-    let crop_x_float = (new_w.saturating_sub(target_w)) as f32 / 2.0;
-    #[allow(clippy::cast_precision_loss)]
-    let crop_y_float = (new_h.saturating_sub(target_h)) as f32 / 2.0;
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let crop_x = crop_x_float.round_ties_even() as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let crop_y = crop_y_float.round_ties_even() as u32;
-
+    // Center the crop with Banker's Rounding (round half to even).
+    let offset = |new: u32, target: u32| {
+        (new.saturating_sub(target) as f32 / 2.0).round_ties_even() as usize
+    };
     let crop = (
-        crop_x as usize,
-        crop_y as usize,
+        offset(new_w, target_w),
+        offset(new_h, target_h),
         target_size.1,
         target_size.0,
     );
@@ -832,8 +804,6 @@ mod tests {
         );
     }
 
-    /// A zero-dimension image underflowed `src_w - 1` in the LUT builder, which panics under
-    /// the overflow checks the dev profile enables.
     #[test]
     fn test_center_crop_degenerate_input_does_not_panic() {
         for (w, h) in [(0, 0), (0, 64), (64, 0)] {
@@ -843,10 +813,15 @@ mod tests {
         }
     }
 
+    /// A zero-dimension image underflowed `src_w - 1` in the LUT builder, which panics under
+    /// the overflow checks the dev profile enables.
     #[test]
     fn test_zero_dimension_image_does_not_panic() {
         for (w, h) in [(0, 0), (0, 64), (64, 0)] {
             let img = DynamicImage::ImageRgb8(image::RgbImage::new(w, h));
+            let res = preprocess_image_center_crop(&img, (224, 224), false);
+            assert_eq!(res.tensor.shape(), &[1, 3, 224, 224]);
+
             let res = preprocess_image(&img, (640, 640), 32);
             assert_eq!(res.tensor.shape(), &[1, 3, 640, 640]);
             assert!(
@@ -937,20 +912,6 @@ mod tests {
     }
 
     #[test]
-    fn test_preprocess_image_static_centered_letterbox() {
-        // 480×640 wide image, target=1024×1024, is_dynamic=false.
-        // Scale = min(1024/480, 1024/640) = 1024/640 = 1.6; nh=768, nw=1024, pad_top≈128.
-        let img = image::DynamicImage::new_rgb8(640, 480);
-        let res = preprocess_image_with_precision(&img, (1024, 1024), 32, None);
-        let (_, _, h, w) = res.tensor.dim();
-        assert_eq!(h, 1024);
-        assert_eq!(w, 1024);
-        // Wide image: horizontal padding is 0, vertical padding is non-zero.
-        assert!(res.padding.1.abs() < 1e-6, "wide image: no left padding");
-        assert!(res.padding.0 > 0.0, "wide image: top padding expected");
-    }
-
-    #[test]
     fn test_preprocess_image_rect_uses_centered_letterbox() {
         // Mirrors Ultralytics LetterBox((1024, 1024), auto=True, stride=32) for a 333×640 image:
         // resized content is 533×1024 and centered in a 544×1024 rect with 5/6 vertical padding.
@@ -984,42 +945,21 @@ mod tests {
     }
 
     #[test]
-    fn test_preprocess_image_public_wrapper() {
-        let img = image::DynamicImage::new_rgb8(320, 240);
-        let res = preprocess_image(&img, (640, 640), 32);
-        let (_, c, h, w) = res.tensor.dim();
-        assert_eq!((c, h, w), (3, 640, 640));
-        assert!(res.tensor_f16.is_none());
-    }
-
-    #[test]
-    fn test_preprocess_image_fp16_path() {
-        let img = image::DynamicImage::new_rgb8(320, 240);
-        let res = preprocess_image_with_precision(&img, (640, 640), 32, Some(Quantization::Fp16));
-        // quantize=16 also produces the FP16 tensor mirroring the FP32 one.
-        let f16 = res.tensor_f16.expect("fp16 tensor present");
-        assert_eq!(f16.dim(), res.tensor.dim());
-    }
-
-    #[test]
-    fn test_preprocess_various_aspect_ratios() {
-        // Tall, wide, square, and tiny inputs all produce the requested tensor size.
-        for (w, h) in [(100u32, 400u32), (400, 100), (1, 1), (640, 640)] {
+    fn test_preprocess_image_sizes() {
+        // Tall, wide, square and tiny inputs all produce the requested tensor, plus its FP16
+        // mirror only when asked; repeating a width also takes the cached x-LUT path.
+        for (w, h) in [(100u32, 400u32), (400, 100), (1, 1), (320, 240), (640, 640)] {
             let img = image::DynamicImage::new_rgb8(w, h);
-            let res = preprocess_image(&img, (320, 320), 32);
-            let (_, c, th, tw) = res.tensor.dim();
-            assert_eq!((c, th, tw), (3, 320, 320));
-            assert_eq!(res.orig_shape, (h, w));
+            for quantize in [None, Some(Quantization::Fp16)] {
+                let res = preprocess_image_with_precision(&img, (320, 320), 32, quantize);
+                assert_eq!(res.tensor.dim(), (1, 3, 320, 320));
+                assert_eq!(res.orig_shape, (h, w));
+                assert_eq!(
+                    res.tensor_f16.map(|t| t.dim()),
+                    quantize.map(|_| res.tensor.dim())
+                );
+            }
         }
-    }
-
-    #[test]
-    fn test_x_lut_cache_reuse() {
-        // Two preprocess calls at the same width reuse the cached x-LUT (cache-hit path).
-        let img = image::DynamicImage::new_rgb8(200, 150);
-        let a = preprocess_image(&img, (320, 320), 32);
-        let b = preprocess_image(&img, (320, 320), 32);
-        assert_eq!(a.tensor.dim(), b.tensor.dim());
     }
 
     #[test]

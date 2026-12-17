@@ -158,18 +158,18 @@ where
 
         crate::warn!("Batch inference failed. Falling back to single-image inference...");
 
-        let mut fallback_results = Vec::with_capacity(self.images.len());
-        for (idx, img) in self.images.iter().enumerate() {
-            let path = &self.paths[idx];
-            match self.model.predict_image(img, path.clone()) {
-                Ok(results) => fallback_results.push(results),
-                Err(e) => {
-                    eprintln!("Error processing {path}: {e}");
-                    fallback_results.push(Vec::new());
-                }
-            }
-        }
-        fallback_results
+        self.images
+            .iter()
+            .zip(&self.paths)
+            .map(|(img, path)| {
+                self.model
+                    .predict_image(img, path.clone())
+                    .unwrap_or_else(|e| {
+                        eprintln!("Error processing {path}: {e}");
+                        Vec::new()
+                    })
+            })
+            .collect()
     }
 }
 

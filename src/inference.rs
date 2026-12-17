@@ -578,7 +578,11 @@ mod tests {
         let config = InferenceConfig::default();
         assert!((config.confidence_threshold - InferenceConfig::DEFAULT_CONF).abs() < f32::EPSILON);
         assert!((config.iou_threshold - InferenceConfig::DEFAULT_IOU).abs() < f32::EPSILON);
-        assert_eq!(config.max_det, 1000);
+        assert_eq!(config.max_det, InferenceConfig::DEFAULT_MAX_DET);
+        assert_eq!(config.save, InferenceConfig::DEFAULT_SAVE);
+        assert_eq!(config.rect, InferenceConfig::DEFAULT_RECT);
+        assert_eq!(config.quantize, InferenceConfig::DEFAULT_QUANTIZE);
+        assert!(config.batch.is_none() && config.device.is_none() && config.classes.is_none());
         assert_eq!(config.tile, None);
         assert!(config.retina_masks);
         assert!(!config.clone().with_retina_masks(false).retina_masks);
@@ -592,13 +596,29 @@ mod tests {
             .with_iou(0.6)
             .with_max_det(300)
             .with_imgsz(640, 640)
-            .with_threads(8);
+            .with_threads(8)
+            .with_batch(4)
+            .with_quantize(Quantization::Fp16)
+            .with_cuda_preprocess(false)
+            .with_device(crate::Device::Cpu)
+            .with_save(false)
+            .with_save_frames(true)
+            .with_rect(false)
+            .with_cuda_memory_limit(2 * 1024 * 1024 * 1024);
 
         assert!((config.confidence_threshold - 0.5).abs() < f32::EPSILON);
         assert!((config.iou_threshold - 0.6).abs() < f32::EPSILON);
         assert_eq!(config.max_det, 300);
         assert_eq!(config.imgsz, Some((640, 640)));
         assert_eq!(config.num_threads, 8);
+        assert_eq!(config.batch, Some(4));
+        assert_eq!(config.quantize, Some(Quantization::Fp16));
+        assert!(!config.cuda_preprocess);
+        assert_eq!(config.device, Some(crate::Device::Cpu));
+        assert!(!config.save);
+        assert!(config.save_frames);
+        assert!(!config.rect);
+        assert_eq!(config.cuda_memory_limit, Some(2 * 1024 * 1024 * 1024));
     }
 
     #[test]
@@ -612,41 +632,6 @@ mod tests {
         assert!(config_filtered.keep_class(3));
         assert!(!config_filtered.keep_class(0));
         assert!(!config_filtered.keep_class(2));
-    }
-
-    #[test]
-    fn test_remaining_builders() {
-        let config = InferenceConfig::new()
-            .with_batch(4)
-            .with_quantize(Quantization::Fp16)
-            .with_cuda_preprocess(false)
-            .with_device(crate::Device::Cpu)
-            .with_save(false)
-            .with_save_frames(true)
-            .with_rect(false)
-            .with_cuda_memory_limit(2 * 1024 * 1024 * 1024);
-
-        assert_eq!(config.batch, Some(4));
-        assert_eq!(config.quantize, Some(Quantization::Fp16));
-        assert!(!config.cuda_preprocess);
-        assert_eq!(config.device, Some(crate::Device::Cpu));
-        assert!(!config.save);
-        assert!(config.save_frames);
-        assert!(!config.rect);
-        assert_eq!(config.cuda_memory_limit, Some(2 * 1024 * 1024 * 1024));
-    }
-
-    #[test]
-    fn test_default_constants() {
-        // Defaults applied by `default()` match the public constants.
-        let c = InferenceConfig::default();
-        assert_eq!(c.max_det, InferenceConfig::DEFAULT_MAX_DET);
-        assert_eq!(c.save, InferenceConfig::DEFAULT_SAVE);
-        assert_eq!(c.rect, InferenceConfig::DEFAULT_RECT);
-        assert!(c.batch.is_none());
-        assert!(c.device.is_none());
-        assert!(c.classes.is_none());
-        assert_eq!(c.quantize, InferenceConfig::DEFAULT_QUANTIZE);
     }
 
     #[test]
