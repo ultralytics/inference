@@ -23,52 +23,31 @@ jobs:
     if: github.repository == 'ultralytics/inference' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
       increment: ${{ steps.check_version.outputs.increment }}
       current_tag: ${{ steps.check_version.outputs.current_tag }}
-      previous_tag: ${{ steps.check_version.outputs.previous_tag }}
       crate_url: https://crates.io/crates/ultralytics-inference
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ultralytics/actions/setup-uv@main
-      - name: Install ultralytics-actions
-        run: uv pip install --no-cache ultralytics-actions
-      - name: Fetch tags
-        run: git fetch --tags --force
       - id: check_version
         shell: python
         run: |
           import os
-          import re
-          import subprocess
+          import tomllib
           from pathlib import Path
           from urllib.error import HTTPError
           from urllib.request import Request, urlopen
 
-          version = None
-          with open("Cargo.toml") as f:
-            for line in f:
-              m = re.search(r'version\s*=\s*"([^"]+)"', line)
-              if m:
-                version = m.group(1)
-                break
+          with open("Cargo.toml", "rb") as f:
+            pkg = tomllib.load(f)["package"]
+          name, version = pkg["name"], pkg["version"]
           if not version:
             raise SystemExit("Version not found in Cargo.toml")
 
           current_tag = f"v{version}"
-          tags = subprocess.run(
-            ["git", "tag", "--sort=-creatordate"],
-            text=True,
-            capture_output=True,
-            check=True,
-          ).stdout.strip().splitlines()
-          previous_tag = next((t for t in tags if t != current_tag), "")
 
           # Gate on crates.io, not the tag, so a rerun after a failed release or publish still finishes the job
-          name = re.search(r'^name\s*=\s*"([^"]+)"', Path("Cargo.toml").read_text(), re.M).group(1)
           try:
             urlopen(Request(f"https://crates.io/api/v1/crates/{name}/{version}", headers={"User-Agent": "ultralytics-publish"}), timeout=30)
             published = True
@@ -80,31 +59,13 @@ jobs:
 
           print(f"Local version: {version}")
           print(f"Current tag: {current_tag}")
-          print(f"Previous tag: {previous_tag or '<none>'}")
           print(f"Published on crates.io: {published}")
 
-          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as f:
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
             print(f"increment={increment}", file=f)
             print(f"current_tag={current_tag}", file=f)
-            print(f"previous_tag={previous_tag}", file=f)
           if increment == "True":
             print("Ready to publish new version to crates.io ✅.")
-      - name: Tag and Release
-        if: steps.check_version.outputs.increment == 'True' && (github.event_name == 'push' || inputs.publish == true)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CURRENT_TAG: ${{ steps.check_version.outputs.current_tag }}
-          PREVIOUS_TAG: ${{ steps.check_version.outputs.previous_tag }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [ -z "$(git tag -l "$CURRENT_TAG")" ]; then
-            git config --global user.name "UltralyticsAssistant"
-            git config --global user.email "web@ultralytics.com"
-            git tag -a "$CURRENT_TAG" -m "$(git log -1 --pretty=%B)"
-            git push origin "$CURRENT_TAG"
-          fi
-          ultralytics-actions-summarize-release
-          uv cache prune --ci
 
   build:
     needs: check
@@ -124,9 +85,43 @@ jobs:
       - run: cargo package --locked --list
       - run: cargo publish --dry-run --locked
 
-  publish:
+  release:
     needs: [check, build]
-    if: needs.check.outputs.increment == 'True' && (github.event_name == 'push' || inputs.publish == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ultralytics/actions/setup-uv@main
+      - name: Tag and Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ needs.check.outputs.current_tag }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$(git tag -l "$CURRENT_TAG")" ]; then
+            git config --global user.name "UltralyticsAssistant"
+            git config --global user.email "web@ultralytics.com"
+            git tag -a "$CURRENT_TAG" -m "$(git log -1 --pretty=%B)"
+            git push origin "$CURRENT_TAG"
+          else
+            if [ "$(git rev-parse "$CURRENT_TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::Tag $CURRENT_TAG points to $(git rev-parse --short "$CURRENT_TAG^{commit}"), not HEAD $(git rev-parse --short HEAD)"
+              exit 1
+            fi
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$CURRENT_TAG")
+            case "$status" in
+              200) exit 0 ;;
+              404) ;;
+              *) echo "Release check failed with HTTP $status" >&2 && exit 1 ;;
+            esac
+          fi
+          uvx --from ultralytics-actions ultralytics-actions-summarize-release
+
+  publish:
+    needs: [check, release]
     runs-on: ubuntu-latest
     environment:
       name: Release - crates.io
@@ -142,8 +137,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   sbom:
-    needs: [check, build, publish]
-    if: needs.check.outputs.increment == 'True' && (github.event_name == 'push' || inputs.publish == true)
+    needs: [check, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,12 +148,15 @@ jobs:
           format: spdx-json
           output-file: sbom.spdx.json
           path: .
-      - run: gh release upload ${{ needs.check.outputs.current_tag }} sbom.spdx.json --clobber
+        env:
+          SYFT_SOURCE_NAME: ${{ github.repository }} # name the SBOM after the repo, not the scan directory
+      - run: gh release upload "$TAG" sbom.spdx.json --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.current_tag }}
 
   notify:
-    needs: [check, build, publish, sbom]
+    needs: [check, sbom]
     if: always() && needs.check.outputs.increment == 'True' && (github.event_name == 'push' || inputs.publish == true) && github.run_attempt == '1'
     runs-on: ubuntu-latest
     permissions:
@@ -176,7 +173,7 @@ jobs:
           TITLE=$(printf '%s' "$TITLE" | sed -E "s@#([0-9]+)@<https://github.com/$GH_REPO/pull/\1|#\1>@g")
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
       - name: Notify Success
-        if: needs.build.result == 'success' && needs.publish.result == 'success' && needs.sbom.result == 'success'
+        if: needs.sbom.result == 'success'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
@@ -184,7 +181,7 @@ jobs:
           payload: |
             text: "<!subteam^S082BPCRAJ3> *${{ github.workflow }}* ✅ `${{ github.repository }}` ${{ steps.release.outputs.title || needs.check.outputs.current_tag }}  <https://github.com/${{ github.repository }}/releases/tag/${{ needs.check.outputs.current_tag }}|*Release*>  ·  <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|*Run*>"
       - name: Notify Failure
-        if: needs.build.result != 'success' || needs.publish.result != 'success' || needs.sbom.result != 'success'
+        if: needs.sbom.result != 'success'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
