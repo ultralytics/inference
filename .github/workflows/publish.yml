@@ -27,19 +27,13 @@ jobs:
     outputs:
       increment: ${{ steps.check_version.outputs.increment }}
       current_tag: ${{ steps.check_version.outputs.current_tag }}
-      previous_tag: ${{ steps.check_version.outputs.previous_tag }}
       crate_url: https://crates.io/crates/ultralytics-inference
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Fetch tags
-        run: git fetch --tags --force
       - id: check_version
         shell: python
         run: |
           import os
-          import subprocess
           import tomllib
           from pathlib import Path
           from urllib.error import HTTPError
@@ -52,13 +46,6 @@ jobs:
             raise SystemExit("Version not found in Cargo.toml")
 
           current_tag = f"v{version}"
-          tags = subprocess.run(
-            ["git", "tag", "--sort=-creatordate"],
-            text=True,
-            capture_output=True,
-            check=True,
-          ).stdout.strip().splitlines()
-          previous_tag = next((t for t in tags if t != current_tag), "")
 
           # Gate on crates.io, not the tag, so a rerun after a failed release or publish still finishes the job
           try:
@@ -72,13 +59,11 @@ jobs:
 
           print(f"Local version: {version}")
           print(f"Current tag: {current_tag}")
-          print(f"Previous tag: {previous_tag or '<none>'}")
           print(f"Published on crates.io: {published}")
 
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
             print(f"increment={increment}", file=f)
             print(f"current_tag={current_tag}", file=f)
-            print(f"previous_tag={previous_tag}", file=f)
           if increment == "True":
             print("Ready to publish new version to crates.io ✅.")
 
@@ -116,7 +101,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CURRENT_TAG: ${{ needs.check.outputs.current_tag }}
-          PREVIOUS_TAG: ${{ needs.check.outputs.previous_tag }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           if [ -z "$(git tag -l "$CURRENT_TAG")" ]; then
@@ -137,7 +121,7 @@ jobs:
           uv cache prune --ci
 
   publish:
-    needs: [check, build, release]
+    needs: [check, release]
     runs-on: ubuntu-latest
     environment:
       name: Release - crates.io
@@ -153,7 +137,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   sbom:
-    needs: [check, build, release, publish]
+    needs: [check, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -172,7 +156,7 @@ jobs:
           TAG: ${{ needs.check.outputs.current_tag }}
 
   notify:
-    needs: [check, build, release, publish, sbom]
+    needs: [check, sbom]
     if: always() && needs.check.outputs.increment == 'True' && (github.event_name == 'push' || inputs.publish == true) && github.run_attempt == '1'
     runs-on: ubuntu-latest
     permissions:
@@ -189,7 +173,7 @@ jobs:
           TITLE=$(printf '%s' "$TITLE" | sed -E "s@#([0-9]+)@<https://github.com/$GH_REPO/pull/\1|#\1>@g")
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
       - name: Notify Success
-        if: needs.build.result == 'success' && needs.release.result == 'success' && needs.publish.result == 'success' && needs.sbom.result == 'success'
+        if: needs.sbom.result == 'success'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
@@ -197,7 +181,7 @@ jobs:
           payload: |
             text: "<!subteam^S082BPCRAJ3> *${{ github.workflow }}* ✅ `${{ github.repository }}` ${{ steps.release.outputs.title || needs.check.outputs.current_tag }}  <https://github.com/${{ github.repository }}/releases/tag/${{ needs.check.outputs.current_tag }}|*Release*>  ·  <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|*Run*>"
       - name: Notify Failure
-        if: needs.build.result != 'success' || needs.release.result != 'success' || needs.publish.result != 'success' || needs.sbom.result != 'success'
+        if: needs.sbom.result != 'success'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
