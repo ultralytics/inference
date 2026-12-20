@@ -98,12 +98,13 @@ jobs:
             git config --global user.email "web@ultralytics.com"
             git tag -a "$CURRENT_TAG" -m "$(git log -1 --pretty=%B)"
             git push origin "$CURRENT_TAG"
+          elif [ "$(git rev-parse "$CURRENT_TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag $CURRENT_TAG points to $(git rev-parse --short "$CURRENT_TAG^{commit}"), not HEAD $(git rev-parse --short HEAD)"
+            exit 1
           fi
-          status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$CURRENT_TAG")
-          if [ "$status" = "404" ]; then
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ! printf '%s\n' "$releases" | grep -Fxq "$CURRENT_TAG"; then
             ultralytics-actions-summarize-release
-          elif [ "$status" != "200" ]; then
-            echo "Release check failed with HTTP $status" >&2 && exit 1
           fi
           uv cache prune --ci
 
