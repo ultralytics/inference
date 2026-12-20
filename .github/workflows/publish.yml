@@ -52,7 +52,7 @@ jobs:
           with open("Cargo.toml", "rb") as f:
             pkg = tomllib.load(f)["package"]
           name, version = pkg["name"], pkg["version"]
-          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
             raise SystemExit(f"Invalid release version in Cargo.toml: {version}")
 
           current_tag = f"v{version}"
