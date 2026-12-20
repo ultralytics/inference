@@ -44,19 +44,16 @@ jobs:
           import os
           import re
           import subprocess
+          import tomllib
           from pathlib import Path
           from urllib.error import HTTPError
           from urllib.request import Request, urlopen
 
-          version = None
-          with open("Cargo.toml") as f:
-            for line in f:
-              m = re.search(r'version\s*=\s*"([^"]+)"', line)
-              if m:
-                version = m.group(1)
-                break
-          if not version:
-            raise SystemExit("Version not found in Cargo.toml")
+          with open("Cargo.toml", "rb") as f:
+            pkg = tomllib.load(f)["package"]
+          name, version = pkg["name"], pkg["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            raise SystemExit(f"Invalid release version in Cargo.toml: {version}")
 
           current_tag = f"v{version}"
           tags = subprocess.run(
@@ -68,7 +65,6 @@ jobs:
           previous_tag = next((t for t in tags if t != current_tag), "")
 
           # Gate on crates.io, not the tag, so a rerun after a failed release or publish still finishes the job
-          name = re.search(r'^name\s*=\s*"([^"]+)"', Path("Cargo.toml").read_text(), re.M).group(1)
           try:
             urlopen(Request(f"https://crates.io/api/v1/crates/{name}/{version}", headers={"User-Agent": "ultralytics-publish"}), timeout=30)
             published = True
@@ -83,7 +79,7 @@ jobs:
           print(f"Previous tag: {previous_tag or '<none>'}")
           print(f"Published on crates.io: {published}")
 
-          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as f:
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
             print(f"increment={increment}", file=f)
             print(f"current_tag={current_tag}", file=f)
             print(f"previous_tag={previous_tag}", file=f)
@@ -103,7 +99,9 @@ jobs:
             git tag -a "$CURRENT_TAG" -m "$(git log -1 --pretty=%B)"
             git push origin "$CURRENT_TAG"
           fi
-          ultralytics-actions-summarize-release
+          if ! gh release view "$CURRENT_TAG" >/dev/null 2>&1; then
+            ultralytics-actions-summarize-release
+          fi
           uv cache prune --ci
 
   build:
@@ -154,9 +152,12 @@ jobs:
           format: spdx-json
           output-file: sbom.spdx.json
           path: .
-      - run: gh release upload ${{ needs.check.outputs.current_tag }} sbom.spdx.json --clobber
+        env:
+          SYFT_SOURCE_NAME: ${{ github.repository }} # name the SBOM after the repo, not the scan directory
+      - run: gh release upload "$TAG" sbom.spdx.json --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.current_tag }}
 
   notify:
     needs: [check, build, publish, sbom]
