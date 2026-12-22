@@ -1639,13 +1639,18 @@ fn finish_semantic_mask(mut results: Results, buf: Vec<u16>, oh: usize, ow: usiz
 #[must_use]
 pub fn filter_semantic_classes(mut results: Results, config: &InferenceConfig) -> Results {
     if results.names.len() > 1
-        && config.classes.is_some()
+        && let Some(classes) = &config.classes
         && let Some(sm) = results.semantic_mask.as_mut()
     {
-        for px in &mut sm.data {
-            if !config.keep_class(usize::from(*px)) {
-                *px = SemanticMask::IGNORE;
+        // Map each possible u16 label once instead of scanning the class list per pixel.
+        let mut labels = vec![SemanticMask::IGNORE; usize::from(u16::MAX) + 1];
+        for &id in classes {
+            if let Ok(label) = u16::try_from(id) {
+                labels[id] = label;
             }
+        }
+        for px in &mut sm.data {
+            *px = labels[usize::from(*px)];
         }
     }
     results
@@ -3099,12 +3104,12 @@ mod tests {
         // so class-1 pixels become IGNORE.
         let nc = 2;
         let (h, w) = (2usize, 2usize);
-        // Channel-major logits: favor class 1 everywhere.
+        // Favor class 1 everywhere except the first pixel.
         let mut logits = vec![0.0f32; nc * h * w];
-        for px in 0..(h * w) {
-            logits[h * w + px] = 5.0; // class-1 channel high
-        }
-        let config = InferenceConfig::new().with_classes(vec![0]);
+        logits[0] = 10.0;
+        logits[h * w..].fill(5.0);
+        // An out-of-range class must not wrap around to class 1.
+        let config = InferenceConfig::new().with_classes(vec![0, 65_537]);
         let r = postprocess_with_head(
             vec![(&logits, vec![1, nc, h, w])],
             Task::Semantic,
@@ -3120,7 +3125,7 @@ mod tests {
             false,
         );
         let sm = r.semantic_mask.unwrap();
-        // All originally class-1 pixels are filtered out to IGNORE.
-        assert!(sm.data.iter().all(|&v| v == SemanticMask::IGNORE));
+        let ignore = SemanticMask::IGNORE;
+        assert_eq!(sm.data, ndarray::array![[0, ignore], [ignore, ignore]]);
     }
 }
