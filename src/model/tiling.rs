@@ -305,6 +305,7 @@ impl YOLOModel {
             let refs: Vec<_> = crops.iter().collect();
             for mut results in self.predict_internal(&refs, &vec![path.clone(); crops.len()])? {
                 loose.extend(results.drain(1..));
+                results[0].orig_img = Array3::zeros((0, 0, 3));
                 tiles.extend(results);
             }
         }
