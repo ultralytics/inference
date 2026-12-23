@@ -889,10 +889,10 @@ impl Boxes {
 /// and [`xyn`](Self::xyn).
 #[derive(Debug, Clone)]
 pub struct Masks {
-    /// Binary masks with shape (N, H, W), 1.0 inside each object. Masks use the original image
+    /// Binary masks with shape (N, H, W), 1 inside each object. Masks use the original image
     /// size by default, or the model input size with `retina_masks = false`, no tiling and a
     /// letterboxed input.
-    pub data: Array3<f32>,
+    pub data: Array3<u8>,
     /// Original image shape (height, width).
     pub orig_shape: (u32, u32),
 }
@@ -909,7 +909,7 @@ impl Masks {
     ///
     /// * A new `Masks` instance.
     #[must_use]
-    pub const fn new(data: Array3<f32>, orig_shape: (u32, u32)) -> Self {
+    pub const fn new(data: Array3<u8>, orig_shape: (u32, u32)) -> Self {
         Self { data, orig_shape }
     }
 
@@ -934,7 +934,7 @@ impl Masks {
     }
 
     /// The outline of each mask in image pixels, `(points, 2)` per mask, like Ultralytics
-    /// `Masks.xy`: the outer contours of the pixels above 0.5, traced like `OpenCV`
+    /// `Masks.xy`: the outer contours of the mask pixels, traced like `OpenCV`
     /// `findContours` with `RETR_EXTERNAL` and `CHAIN_APPROX_SIMPLE`, joined at their closest
     /// points and scaled from the mask size to the image like `scale_coords`. A mask without
     /// pixels has no points.
@@ -984,17 +984,17 @@ const CHAIN: [[isize; 2]; 8] = [
     [1, 1],
 ];
 
-/// Outer contours of the pixels above 0.5, in the points and order of `OpenCV` 5
+/// Outer contours of the nonzero pixels, in the points and order of `OpenCV` 5
 /// `findContours(RETR_EXTERNAL, CHAIN_APPROX_SIMPLE)`: Suzuki border following over the mask
 /// padded by one pixel, keeping the points where the direction changes, newest contour first.
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-fn external_contours(mask: &ArrayView2<f32>) -> Vec<Vec<[i32; 2]>> {
+fn external_contours(mask: &ArrayView2<u8>) -> Vec<Vec<[i32; 2]>> {
     let (h, w) = mask.dim();
     let pw = w + 2;
     // 0 background, 1 foreground, then OpenCV's marks for traced pixels.
     let mut img = vec![0_i8; (h + 2) * pw];
     for ((y, x), &v) in mask.indexed_iter() {
-        img[(y + 1) * pw + x + 1] = i8::from(v > 0.5);
+        img[(y + 1) * pw + x + 1] = i8::from(v > 0);
     }
     let mut contours = Vec::new();
     // OpenCV's `lnbd`: the last border pixel met, whose mark tells whether a new outer border
@@ -1638,7 +1638,7 @@ mod tests {
         let mut data = Array3::zeros((2, 6, 8));
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.chars().enumerate() {
-                data[[0, y, x]] = if c == '#' { 0.9 } else { 0.1 };
+                data[[0, y, x]] = u8::from(c == '#');
             }
         }
         let masks = Masks::new(data, (6, 8));

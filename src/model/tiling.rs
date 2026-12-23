@@ -455,8 +455,12 @@ mod tests {
         );
         let masks = merge(Task::Segment, 2).masks.unwrap().data;
         assert_eq!(
-            (masks.shape(), masks[[0, 0, 49]], masks.sum()),
-            (&[1, 100, 150][..], 0.0, 1e4)
+            (
+                masks.shape(),
+                masks[[0, 0, 49]],
+                masks.iter().filter(|&&v| v == 1).count()
+            ),
+            (&[1, 100, 150][..], 0, 10_000)
         );
         assert_eq!(
             merge(Task::Classify, 2).probs.unwrap().data,

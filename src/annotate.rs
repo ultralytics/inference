@@ -965,8 +965,8 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
         let content = plane.slice_move(ndarray::s![top..top + nh, left..left + nw]);
         let (mut rows, mut span) = ((nh, 0), (nw, 0));
         for (y, row) in content.outer_iter().enumerate() {
-            if let Some(lo) = row.iter().position(|&v| v > 0.0) {
-                let hi = row.iter().rposition(|&v| v > 0.0).unwrap_or(lo);
+            if let Some(lo) = row.iter().position(|&v| v > 0) {
+                let hi = row.iter().rposition(|&v| v > 0).unwrap_or(lo);
                 rows = (rows.0.min(y), y);
                 span = (span.0.min(lo), span.1.max(hi));
             }
@@ -1001,15 +1001,15 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
                     let (y0, y1, ly) = ys[y];
                     let (r0, r1) = (row(y0), row(y1));
                     for (px, &(x0, x1, lx)) in px.zip(&xs[xr.clone()]) {
-                        let v0 = lx.mul_add(r0[x1], (1.0 - lx) * r0[x0]);
-                        let v1 = lx.mul_add(r1[x1], (1.0 - lx) * r1[x0]);
+                        let v0 = lx.mul_add(f32::from(r0[x1]), (1.0 - lx) * f32::from(r0[x0]));
+                        let v1 = lx.mul_add(f32::from(r1[x1]), (1.0 - lx) * f32::from(r1[x0]));
                         if ly.mul_add(v1, (1.0 - ly) * v0) > 0.5 {
                             mark_cover(px, *color);
                         }
                     }
                 } else {
                     for (px, &m) in px.zip(&row(y)[xr.clone()]) {
-                        if m > 0.5 {
+                        if m > 0 {
                             mark_cover(px, *color);
                         }
                     }

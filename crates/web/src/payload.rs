@@ -241,7 +241,7 @@ pub(crate) struct InstanceMask<'a> {
     size: (usize, usize),
     /// Top left `(x, y)` of the box.
     corner: (usize, usize),
-    inside: CowArray<'a, f32, Ix2>,
+    inside: CowArray<'a, u8, Ix2>,
     color: Color,
 }
 
@@ -250,7 +250,7 @@ impl<'a> InstanceMask<'a> {
     /// model's `colors` metadata).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn new(
-        mask: ArrayView2<'a, f32>,
+        mask: ArrayView2<'a, u8>,
         box_data: ArrayView1<'_, f32>,
         colors: &[Color],
     ) -> Self {
@@ -287,7 +287,7 @@ impl<'a> InstanceMask<'a> {
         for (y, row) in self.inside.rows().into_iter().enumerate() {
             let dst = &mut pixels[(y0 + y) * w + x0..][..bw];
             for (px, &v) in dst.iter_mut().zip(row) {
-                if v > 0.5 {
+                if v > 0 {
                     *px = rgba;
                 }
             }
