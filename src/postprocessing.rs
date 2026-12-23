@@ -32,6 +32,9 @@ use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
 type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, u8>, ArrayView1<'b, f32>) + 'a;
 
+/// Rows of an instance mask resized at a time.
+const MASK_STRIP: usize = 64;
+
 /// Where the four sample points of a box lie along its edges, top-left to bottom-right.
 const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
 
@@ -719,26 +722,6 @@ fn box_span(a: f32, b: f32, n: u32) -> Option<(usize, usize)> {
     (lo < hi).then(|| (lo, hi - 1))
 }
 
-/// Write the resized `logits` of the box at `(x, y)` into `mask_out` as 1 where above 0,
-/// returning the box's inclusive bounds when any pixel is kept.
-fn put_logits(
-    mut mask_out: ArrayViewMut2<u8>,
-    (x, y): (usize, usize),
-    logits: &Image,
-) -> Option<(usize, usize, usize, usize)> {
-    let (w, h) = (logits.width() as usize, logits.height() as usize);
-    let src = bytemuck::cast_slice::<u8, f32>(logits.buffer());
-    let src = ArrayView2::from_shape((h, w), src).expect("resized buffer is h*w");
-    let mut any = false;
-    mask_out
-        .slice_mut(s![y..y + h, x..x + w])
-        .zip_mut_with(&src, |o, &v| {
-            any |= v > 0.0;
-            *o = u8::from(v > 0.0);
-        });
-    any.then_some((x, y, x + w - 1, y + h - 1))
-}
-
 /// One instance mask like Ultralytics `process_mask_native`: the prototype logits upsampled
 /// by `f`, cropped to the letterbox content, resized to the `ow×oh` image and kept where above
 /// 0 inside the box `x1 <= x < x2, y1 <= y < y2`, as 1 in `mask_out`. With `f` 1 and no crop
@@ -807,18 +790,39 @@ fn apply_mask_proto(
         };
         (slice, (ww, wh), -(x0 as f64), -(y0 as f64))
     };
-    let crop = [
-        (x_start as f64).mul_add(sx, ox),
-        (y_start as f64).mul_add(sy, oy),
-        box_w as f64 * sx,
-        box_h as f64 * sy,
-    ];
-    let out = bilinear(content, src_dim, (box_w, box_h), crop)?;
-    put_logits(mask_out, (x_start, y_start), &out)
+    // Resize a strip of rows at a time, so only small pieces of the box are ever held as f32.
+    let w = ow as usize;
+    let rows =
+        &mut mask_out.into_slice().expect("masks are contiguous")[y_start * w..][..box_h * w];
+    rows.par_chunks_mut(w * MASK_STRIP)
+        .enumerate()
+        .map(|(i, strip)| {
+            let (y, h) = (y_start + i * MASK_STRIP, strip.len() / w);
+            let crop = [
+                (x_start as f64).mul_add(sx, ox),
+                (y as f64).mul_add(sy, oy),
+                box_w as f64 * sx,
+                h as f64 * sy,
+            ];
+            let Some(logits) = bilinear(content, src_dim, (box_w, h), crop) else {
+                return false;
+            };
+            let logits = bytemuck::cast_slice::<u8, f32>(logits.buffer());
+            let mut any = false;
+            for (out, row) in strip.chunks_mut(w).zip(logits.chunks(box_w)) {
+                for (o, &v) in out[x_start..=x_end].iter_mut().zip(row) {
+                    any |= v > 0.0;
+                    *o = u8::from(v > 0.0);
+                }
+            }
+            any
+        })
+        .max()?
+        .then_some((x_start, y_start, x_end, y_end))
 }
 
 /// The `rows` at `keep` along the first axis, without copying when all are kept.
-fn select_rows<T: Copy, D: ndarray::RemoveAxis>(rows: Array<T, D>, keep: &[usize]) -> Array<T, D> {
+fn select_rows<D: ndarray::RemoveAxis>(rows: Array<f32, D>, keep: &[usize]) -> Array<f32, D> {
     if keep.len() == rows.len_of(ndarray::Axis(0)) {
         rows
     } else {
@@ -914,7 +918,12 @@ fn build_instance_masks(
     zip.for_each(|mask, coeffs, bbox, filled| *filled = apply(mask, coeffs, bbox).is_some());
 
     let keep: Vec<usize> = (0..n).filter(|&i| filled[i]).collect();
-    let masks_data = select_rows(masks_data, &keep);
+    // Close the gaps of dropped masks in place, as a copy would hold two stacks at once.
+    for (to, &from) in keep.iter().enumerate().filter(|&(to, &from)| to < from) {
+        let (mut dst, src) = masks_data.multi_slice_mut((s![to, .., ..], s![from, .., ..]));
+        dst.assign(&src);
+    }
+    masks_data.slice_axis_inplace(ndarray::Axis(0), (..keep.len()).into());
     Some((keep, Some(masks_data)))
 }
 
