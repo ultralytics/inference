@@ -296,6 +296,43 @@ fn models_available(names: &[&str]) -> bool {
         .all(|name| ultralytics_inference::download::try_download_model(name).is_ok())
 }
 
+/// Streaming must expose the same pixels and box rows as ordinary prediction, without
+/// retaining masks or affecting later calls on the same model.
+#[test]
+fn test_predict_with_masks() {
+    use ultralytics_inference::YOLOModel;
+
+    if !models_available(&["yolo26n-seg.onnx"]) {
+        return;
+    }
+    let mut model = YOLOModel::load("yolo26n-seg.onnx").unwrap();
+    let image = image::open(BUS).unwrap();
+    let dense = model
+        .predict_image(&image, String::new())
+        .unwrap()
+        .remove(0);
+    let boxes = dense.boxes.unwrap().data;
+    let masks = dense.masks.unwrap().data;
+    assert!(boxes.nrows() > 1);
+
+    let mut seen = 0;
+    let streamed = model
+        .predict_with_masks(&image, |mask, bbox| {
+            assert_eq!(bbox, boxes.row(seen));
+            assert_eq!(mask, masks.index_axis(ndarray::Axis(0), seen));
+            seen += 1;
+        })
+        .unwrap();
+    assert_eq!(seen, boxes.nrows());
+    assert_eq!(streamed.boxes.unwrap().data, boxes);
+    assert!(streamed.masks.is_none());
+    assert!(
+        model.predict_image(&image, String::new()).unwrap()[0]
+            .masks
+            .is_some()
+    );
+}
+
 /// The default sources: the OCR command without `--model` or `--source` reads the default images
 /// with its default model, saving and printing what it reads, and `predict_default` detects in them.
 #[cfg(feature = "annotate")]
