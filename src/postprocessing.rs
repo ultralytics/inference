@@ -26,11 +26,19 @@ use ndarray::{Array, Array2, Array3, ArrayView1, ArrayView2, ArrayViewMut2, Zip,
 
 use crate::inference::InferenceConfig;
 use crate::preprocessing::{PreprocessResult, clip_coords, resize, scale_coords};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::results::MaskMoments;
 use crate::results::{Boxes, DepthMap, Keypoints, Masks, Obb, Probs, Results, SemanticMask, Speed};
 use crate::task::Task;
 use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
-pub(crate) type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
+type PixelSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
+
+pub(crate) enum MaskSink<'a> {
+    Pixels(&'a mut PixelSink<'a>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Moments(&'a mut dyn FnMut(MaskMoments, ArrayView1<'_, f32>)),
+}
 
 /// Where the four sample points of a box lie along its edges, top-left to bottom-right.
 const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
@@ -156,6 +164,30 @@ pub fn postprocess_with_head(
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn postprocess_frame(
+    outputs: Vec<(&[f32], Vec<usize>)>,
+    metadata: &crate::metadata::ModelMetadata,
+    preprocess: &PreprocessResult,
+    config: &InferenceConfig,
+    frame: (Array3<u8>, String, Speed, (u32, u32)),
+    loose_iou: Option<f32>,
+    feature: Option<(&[f32], Vec<usize>)>,
+    mut on_mask: Option<&mut PixelSink<'_>>,
+) -> (Results, Option<Results>) {
+    let mut sink = on_mask.as_mut().map(|f| MaskSink::Pixels(f));
+    postprocess_frame_with_sink(
+        outputs,
+        metadata,
+        preprocess,
+        config,
+        frame,
+        loose_iou,
+        feature,
+        sink.as_mut(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn postprocess_frame_with_sink(
     outputs: Vec<(&[f32], Vec<usize>)>,
     metadata: &crate::metadata::ModelMetadata,
     preprocess: &PreprocessResult,
@@ -719,6 +751,12 @@ fn box_span(a: f32, b: f32, n: u32) -> Option<(usize, usize)> {
     (lo < hi).then(|| (lo, hi - 1))
 }
 
+fn logits_view<'a>(logits: &'a Image<'_>) -> ArrayView2<'a, f32> {
+    let (w, h) = (logits.width() as usize, logits.height() as usize);
+    let src = bytemuck::cast_slice::<u8, f32>(logits.buffer());
+    ArrayView2::from_shape((h, w), src).expect("resized buffer is h*w")
+}
+
 /// Write the resized `logits` of the box at `(x, y)` into `mask_out` as 1.0 where above 0,
 /// returning the box's inclusive bounds when any pixel is kept.
 fn put_logits(
@@ -726,9 +764,8 @@ fn put_logits(
     (x, y): (usize, usize),
     logits: &Image,
 ) -> Option<(usize, usize, usize, usize)> {
-    let (w, h) = (logits.width() as usize, logits.height() as usize);
-    let src = bytemuck::cast_slice::<u8, f32>(logits.buffer());
-    let src = ArrayView2::from_shape((h, w), src).expect("resized buffer is h*w");
+    let src = logits_view(logits);
+    let (h, w) = src.dim();
     let mut any = false;
     mask_out
         .slice_mut(s![y..y + h, x..x + w])
@@ -745,20 +782,19 @@ fn put_logits(
 /// this is `process_mask` at the model input size. Only the box pixels and their neighbors
 /// are resized, each from the same coefficients as a full-frame resize.
 ///
-/// Returns the inclusive bounds of the pixels written when any of them is kept.
+/// Return the origin and resized logits of the box before thresholding.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn apply_mask_proto(
-    mask_out: ArrayViewMut2<f32>,
+fn resize_mask_proto(
     logits: &[f32],
     box_data: &ArrayView1<f32>,
     (mw, mh): (usize, usize),
     (ow, oh): (u32, u32),
     (f, [left, top, nw, nh]): (usize, [usize; 4]),
-) -> Option<(usize, usize, usize, usize)> {
+) -> Option<((usize, usize), Image<'static>)> {
     let (x_start, x_end) = box_span(box_data[0], box_data[2], ow)?;
     let (y_start, y_end) = box_span(box_data[1], box_data[3], oh)?;
 
@@ -814,7 +850,7 @@ fn apply_mask_proto(
         box_h as f64 * sy,
     ];
     let out = bilinear(content, src_dim, (box_w, box_h), crop)?;
-    put_logits(mask_out, (x_start, y_start), &out)
+    Some(((x_start, y_start), out))
 }
 
 /// The `rows` at `keep` along the first axis, without copying when all are kept.
@@ -874,33 +910,41 @@ fn build_instance_masks(
     } else {
         (input.0, input.1, whole)
     };
-    let apply =
-        |mask_out: ArrayViewMut2<f32>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
-            let logits = mask_flat
-                .as_slice()
-                .expect("dot output rows are contiguous");
-            apply_mask_proto(mask_out, logits, &box_data, (mw, mh), (w, h), geometry)
-        };
-    if let Some(on_mask) = on_mask {
-        let mut mask = Array2::<f32>::zeros((h as usize, w as usize));
-        let mut keep = Vec::new();
-        for (i, (mask_flat, box_data)) in masks_flat
-            .outer_iter()
-            .zip(boxes_data.outer_iter())
+    let resize = |flat: ArrayView1<f32>, bbox: ArrayView1<f32>| {
+        let logits = flat.as_slice().expect("dot output rows are contiguous");
+        resize_mask_proto(logits, &bbox, (mw, mh), (w, h), geometry)
+    };
+    if let Some(sink) = on_mask {
+        let mut mask = None;
+        let instances = masks_flat.outer_iter().zip(boxes_data.outer_iter());
+        let keep = instances
             .enumerate()
-        {
-            if let Some((x_start, y_start, x_end, y_end)) =
-                apply(mask.view_mut(), mask_flat, box_data)
-            {
-                on_mask(mask.view(), box_data);
-                keep.push(i);
-                mask.slice_mut(s![y_start..=y_end, x_start..=x_end])
-                    .fill(0.0);
-            }
-        }
+            .filter_map(|(i, (flat, bbox))| {
+                let (origin, patch) = resize(flat, bbox)?;
+                match sink {
+                    MaskSink::Pixels(visit) => {
+                        let buf =
+                            mask.get_or_insert_with(|| Array2::zeros((h as usize, w as usize)));
+                        let (x1, y1, x2, y2) = put_logits(buf.view_mut(), origin, &patch)?;
+                        visit(buf.view(), bbox);
+                        buf.slice_mut(s![y1..=y2, x1..=x2]).fill(0.0);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    MaskSink::Moments(visit) => visit(
+                        MaskMoments::measure(&logits_view(&patch), 0.0, origin)?,
+                        bbox,
+                    ),
+                }
+                Some(i)
+            })
+            .collect();
         return Some((keep, None));
     }
 
+    let apply = |mask: ArrayViewMut2<f32>, flat: ArrayView1<f32>, bbox: ArrayView1<f32>| {
+        let (origin, patch) = resize(flat, bbox)?;
+        put_logits(mask, origin, &patch)
+    };
     let n = boxes_data.nrows();
     let mut masks_data = Array3::zeros((n, h as usize, w as usize));
     let mut filled = ndarray::Array1::from_elem(n, false);
@@ -1977,13 +2021,13 @@ mod tests {
     use super::*;
     use ndarray::Array1;
 
-    /// `apply_mask_proto` writes the box interior and nothing else, so the caller's zeroed
+    /// `put_logits` writes the box interior and nothing else, so the caller's zeroed
     /// output stays zero outside it. Checks a plain box, one overhanging every edge, and a
     /// degenerate one, against the `x1 <= x < x2 && y1 <= y < y2` rule of Ultralytics
     /// `crop_mask`.
     #[test]
     #[allow(clippy::cast_precision_loss)]
-    fn test_apply_mask_proto_writes_only_inside_the_box() {
+    fn test_put_logits_writes_only_inside_the_box() {
         let (mw, mh, ow, oh) = (8usize, 8usize, 8u32, 8u32);
         // Positive logits, so every pixel inside the box is kept.
         let logits = vec![10.0f32; mw * mh];
@@ -1996,14 +2040,11 @@ mod tests {
             let mut out = Array2::<f32>::zeros((oh as usize, ow as usize));
             let bbox = Array1::from_vec(bbox.to_vec());
             let geometry = mask_geometry(mh, mw, oh, ow);
-            apply_mask_proto(
-                out.view_mut(),
-                &logits,
-                &bbox.view(),
-                (mw, mh),
-                (ow, oh),
-                geometry,
-            );
+            if let Some((origin, patch)) =
+                resize_mask_proto(&logits, &bbox.view(), (mw, mh), (ow, oh), geometry)
+            {
+                put_logits(out.view_mut(), origin, &patch);
+            }
 
             let (x1, y1) = (bbox[0].max(0.0), bbox[1].max(0.0));
             let (x2, y2) = (bbox[2].min(ow as f32), bbox[3].min(oh as f32));
@@ -2059,7 +2100,7 @@ mod tests {
             input,
             &pre,
             &config,
-            Some(&mut sink),
+            Some(&mut MaskSink::Pixels(&mut sink)),
         );
         assert_eq!(streamed, Some((keep.clone(), None)));
         assert_eq!(index, keep.len());

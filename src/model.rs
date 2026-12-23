@@ -27,7 +27,7 @@ use crate::postprocessing::MaskSink;
 use crate::preprocessing::{
     calculate_rect_size, image_to_array, preprocess_for_task, rgb_to_array, stride_imgsz,
 };
-use crate::results::{Results, Speed};
+use crate::results::{MaskMoments, Results, Speed};
 use crate::task::Task;
 use crate::{verbose, warn};
 
@@ -1145,7 +1145,7 @@ impl YOLOModel {
     ) -> Vec<Vec<Results>> {
         let start_postprocess = Instant::now();
         let decode_one = |(i, (orig_img, pre)), on_mask: Option<&mut MaskSink<'_>>| {
-            let (main, loose) = crate::postprocessing::postprocess_frame(
+            let (main, loose) = crate::postprocessing::postprocess_frame_with_sink(
                 Self::slice_batch_output(outputs, i),
                 metadata,
                 pre,
@@ -1700,12 +1700,34 @@ impl YOLOModel {
         image: &DynamicImage,
         mut on_mask: impl FnMut(ndarray::ArrayView2<'_, f32>, ndarray::ArrayView1<'_, f32>),
     ) -> Result<Results> {
+        self.predict_streamed(image, MaskSink::Pixels(&mut on_mask))
+    }
+
+    /// Like [`Self::predict_with_masks`], but pass each nonempty mask's moments in original
+    /// image coordinates and its box without allocating a full-frame output mask.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for non-segmentation models, tiled inputs or failed inference.
+    pub fn predict_with_mask_moments(
+        &mut self,
+        image: &DynamicImage,
+        mut on_moments: impl FnMut(MaskMoments, ndarray::ArrayView1<'_, f32>),
+    ) -> Result<Results> {
+        self.predict_streamed(image, MaskSink::Moments(&mut on_moments))
+    }
+
+    fn predict_streamed(
+        &mut self,
+        image: &DynamicImage,
+        mut output: MaskSink<'_>,
+    ) -> Result<Results> {
         if self.task() != Task::Segment || self.config.tile.is_some() {
             return Err(InferenceError::ConfigError(
-                "predict_with_masks needs a segmentation model without tiling".into(),
+                "Mask streaming needs a segmentation model without tiling".into(),
             ));
         }
-        let mut results = self.predict_internal(&[image], &[], Some(&mut on_mask))?;
+        let mut results = self.predict_internal(&[image], &[], Some(&mut output))?;
         Ok(results.remove(0).remove(0))
     }
 

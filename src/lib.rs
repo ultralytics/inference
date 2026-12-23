@@ -494,7 +494,9 @@ pub use metadata::ModelMetadata;
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::YOLOModel;
 pub use preprocessing::{PreprocessResult, preprocess_image, preprocess_image_with_precision};
-pub use results::{Boxes, DepthMap, Keypoints, Masks, Obb, Probs, Results, SemanticMask, Speed};
+pub use results::{
+    Boxes, DepthMap, Keypoints, MaskMoments, Masks, Obb, Probs, Results, SemanticMask, Speed,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use source::{Source, SourceIterator, SourceMeta};
 pub use task::Task;

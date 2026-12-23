@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, Array3, ArrayRef2, ArrayView1, ArrayView2, Axis, s};
 
 #[allow(clippy::wildcard_imports)] // native: rayon prelude; wasm: sequential shims
 use crate::parallel::*;
@@ -883,6 +883,74 @@ impl Boxes {
     }
 }
 
+/// Geometry of a nonempty binary mask, using zero-based pixel indices (x right, y down).
+#[derive(Clone, Copy, Debug)]
+pub struct MaskMoments {
+    /// Number of foreground pixels.
+    pub area: usize,
+    /// Mean foreground pixel position (x, y).
+    pub centroid: (f64, f64),
+    /// Tight bounds [x1, y1, x2, y2] with exclusive upper bounds.
+    pub bounds: [usize; 4],
+    /// Population covariance [var(x), var(y), cov(x, y)] in squared pixels.
+    pub covariance: [f64; 3],
+}
+
+#[allow(clippy::cast_precision_loss, clippy::suboptimal_flops)]
+impl MaskMoments {
+    /// Measure pixels above 0.5 in the supplied view's coordinates. Empty masks return `None`.
+    #[must_use]
+    pub fn from_mask(mask: &ArrayRef2<f32>) -> Option<Self> {
+        Self::measure(mask, 0.5, (0, 0))
+    }
+
+    pub(crate) fn measure(
+        mask: &ArrayRef2<f32>,
+        threshold: f32,
+        (x0, y0): (usize, usize),
+    ) -> Option<Self> {
+        let (mut area, mut cx, mut cy) = (0usize, 0.0, 0.0);
+        let (mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0);
+        let (mut left, mut top, mut right, mut bottom) = (mask.ncols(), mask.nrows(), 0, 0);
+        for (y, row) in mask.outer_iter().enumerate() {
+            let mut pixels = row.iter().map(|&v| v > threshold).enumerate();
+            while let Some((x, _)) = pixels.find(|&(_, hit)| hit) {
+                let end = pixels.find(|&(_, hit)| !hit).map_or(row.len(), |(i, _)| i);
+                left = left.min(x);
+                right = right.max(end);
+                top = top.min(y);
+                bottom = y + 1;
+                // Merge a horizontal run of n pixels, whose x variance is (n² - 1) / 12.
+                let n = (end - x) as f64;
+                let dx = x as f64 + (n - 1.0) * 0.5 - cx;
+                let dy = y as f64 - cy;
+                let old = area as f64;
+                area += end - x;
+                let fraction = n / area as f64;
+                let weight = old * fraction;
+                xx += n * (n * n - 1.0) / 12.0 + weight * dx * dx;
+                yy += weight * dy * dy;
+                xy += weight * dx * dy;
+                cx += fraction * dx;
+                cy += fraction * dy;
+            }
+        }
+        (area > 0).then(|| Self {
+            area,
+            centroid: (cx + x0 as f64, cy + y0 as f64),
+            bounds: [left + x0, top + y0, right + x0, bottom + y0],
+            covariance: [xx, yy, xy].map(|v| v / area as f64),
+        })
+    }
+
+    /// Fraction of the tight rectangle occupied by the mask.
+    #[must_use]
+    pub fn extent(&self) -> f64 {
+        let [x1, y1, x2, y2] = self.bounds;
+        self.area as f64 / ((x2 - x1) as f64 * (y2 - y1) as f64)
+    }
+}
+
 /// Per-instance segmentation masks produced by the `segment` task.
 ///
 /// Holds the binary mask tensor, with mask outlines on the original image in [`xy`](Self::xy)
@@ -1617,6 +1685,18 @@ mod tests {
                 "{row} != {want:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_mask_moments() {
+        assert!(MaskMoments::from_mask(&array![[0.5, f32::NAN]]).is_none());
+        let mask = array![[1., 1., 0.], [0., 1., 1.]];
+        let stats = MaskMoments::from_mask(&mask.slice(s![.., ..;-1])).unwrap();
+        assert_eq!(stats.area, 4);
+        assert_eq!(stats.bounds, [0, 0, 3, 2]);
+        assert_eq!(stats.centroid, (1.0, 0.5));
+        assert_eq!(stats.covariance, [0.5, 0.25, -0.25]);
+        assert!((stats.extent() - 2.0 / 3.0).abs() < f64::EPSILON);
     }
 
     #[test]
