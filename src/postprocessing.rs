@@ -30,7 +30,7 @@ use crate::results::{Boxes, DepthMap, Keypoints, Masks, Obb, Probs, Results, Sem
 use crate::task::Task;
 use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
-type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
+pub(crate) type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
 
 /// Where the four sample points of a box lie along its edges, top-left to bottom-right.
 const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
