@@ -30,7 +30,10 @@ use crate::results::{Boxes, DepthMap, Keypoints, Masks, Obb, Probs, Results, Sem
 use crate::task::Task;
 use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 
-type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, f32>, ArrayView1<'b, f32>) + 'a;
+type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, u8>, ArrayView1<'b, f32>) + 'a;
+
+/// Rows of an instance mask resized at a time.
+const MASK_STRIP: usize = 16;
 
 /// Where the four sample points of a box lie along its edges, top-left to bottom-right.
 const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
@@ -719,29 +722,9 @@ fn box_span(a: f32, b: f32, n: u32) -> Option<(usize, usize)> {
     (lo < hi).then(|| (lo, hi - 1))
 }
 
-/// Write the resized `logits` of the box at `(x, y)` into `mask_out` as 1.0 where above 0,
-/// returning the box's inclusive bounds when any pixel is kept.
-fn put_logits(
-    mut mask_out: ArrayViewMut2<f32>,
-    (x, y): (usize, usize),
-    logits: &Image,
-) -> Option<(usize, usize, usize, usize)> {
-    let (w, h) = (logits.width() as usize, logits.height() as usize);
-    let src = bytemuck::cast_slice::<u8, f32>(logits.buffer());
-    let src = ArrayView2::from_shape((h, w), src).expect("resized buffer is h*w");
-    let mut any = false;
-    mask_out
-        .slice_mut(s![y..y + h, x..x + w])
-        .zip_mut_with(&src, |o, &v| {
-            any |= v > 0.0;
-            *o = f32::from(u8::from(v > 0.0));
-        });
-    any.then_some((x, y, x + w - 1, y + h - 1))
-}
-
 /// One instance mask like Ultralytics `process_mask_native`: the prototype logits upsampled
 /// by `f`, cropped to the letterbox content, resized to the `ow×oh` image and kept where above
-/// 0 inside the box `x1 <= x < x2, y1 <= y < y2`, as 1.0 in `mask_out`. With `f` 1 and no crop
+/// 0 inside the box `x1 <= x < x2, y1 <= y < y2`, as 1 in `mask_out`. With `f` 1 and no crop
 /// this is `process_mask` at the model input size. Only the box pixels and their neighbors
 /// are resized, each from the same coefficients as a full-frame resize.
 ///
@@ -752,7 +735,7 @@ fn put_logits(
     clippy::cast_sign_loss
 )]
 fn apply_mask_proto(
-    mask_out: ArrayViewMut2<f32>,
+    mask_out: ArrayViewMut2<u8>,
     logits: &[f32],
     box_data: &ArrayView1<f32>,
     (mw, mh): (usize, usize),
@@ -807,14 +790,35 @@ fn apply_mask_proto(
         };
         (slice, (ww, wh), -(x0 as f64), -(y0 as f64))
     };
-    let crop = [
-        (x_start as f64).mul_add(sx, ox),
-        (y_start as f64).mul_add(sy, oy),
-        box_w as f64 * sx,
-        box_h as f64 * sy,
-    ];
-    let out = bilinear(content, src_dim, (box_w, box_h), crop)?;
-    put_logits(mask_out, (x_start, y_start), &out)
+    // Resize a strip of rows at a time, so only small pieces of the box are ever held as f32.
+    let w = ow as usize;
+    let rows =
+        &mut mask_out.into_slice().expect("masks are contiguous")[y_start * w..][..box_h * w];
+    rows.par_chunks_mut(w * MASK_STRIP)
+        .enumerate()
+        .map(|(i, strip)| {
+            let (y, h) = (y_start + i * MASK_STRIP, strip.len() / w);
+            let crop = [
+                (x_start as f64).mul_add(sx, ox),
+                (y as f64).mul_add(sy, oy),
+                box_w as f64 * sx,
+                h as f64 * sy,
+            ];
+            let Some(logits) = bilinear(content, src_dim, (box_w, h), crop) else {
+                return false;
+            };
+            let logits = bytemuck::cast_slice::<u8, f32>(logits.buffer());
+            let mut any = false;
+            for (out, row) in strip.chunks_mut(w).zip(logits.chunks(box_w)) {
+                for (o, &v) in out[x_start..=x_end].iter_mut().zip(row) {
+                    any |= v > 0.0;
+                    *o = u8::from(v > 0.0);
+                }
+            }
+            any
+        })
+        .max()?
+        .then_some((x_start, y_start, x_end, y_end))
 }
 
 /// The `rows` at `keep` along the first axis, without copying when all are kept.
@@ -849,7 +853,7 @@ fn build_instance_masks(
     preprocess: &PreprocessResult,
     config: &InferenceConfig,
     on_mask: Option<&mut MaskSink<'_>>,
-) -> Option<(Vec<usize>, Option<Array3<f32>>)> {
+) -> Option<(Vec<usize>, Option<Array3<u8>>)> {
     // Protos: [1, num_masks, mh, mw] -> [num_masks, mh*mw]
     let protos = match ArrayView2::from_shape((num_masks, mh * mw), protos_data) {
         Ok(view) => view,
@@ -875,14 +879,14 @@ fn build_instance_masks(
         (input.0, input.1, whole)
     };
     let apply =
-        |mask_out: ArrayViewMut2<f32>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
+        |mask_out: ArrayViewMut2<u8>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
             let logits = mask_flat
                 .as_slice()
                 .expect("dot output rows are contiguous");
             apply_mask_proto(mask_out, logits, &box_data, (mw, mh), (w, h), geometry)
         };
     if let Some(on_mask) = on_mask {
-        let mut mask = Array2::<f32>::zeros((h as usize, w as usize));
+        let mut mask = Array2::<u8>::zeros((h as usize, w as usize));
         let mut keep = Vec::new();
         for (i, (mask_flat, box_data)) in masks_flat
             .outer_iter()
@@ -894,8 +898,7 @@ fn build_instance_masks(
             {
                 on_mask(mask.view(), box_data);
                 keep.push(i);
-                mask.slice_mut(s![y_start..=y_end, x_start..=x_end])
-                    .fill(0.0);
+                mask.slice_mut(s![y_start..=y_end, x_start..=x_end]).fill(0);
             }
         }
         return Some((keep, None));
@@ -915,7 +918,12 @@ fn build_instance_masks(
     zip.for_each(|mask, coeffs, bbox, filled| *filled = apply(mask, coeffs, bbox).is_some());
 
     let keep: Vec<usize> = (0..n).filter(|&i| filled[i]).collect();
-    let masks_data = select_rows(masks_data, &keep);
+    // Close the gaps of dropped masks in place, as a copy would hold two stacks at once.
+    for (to, &from) in keep.iter().enumerate().filter(|&(to, &from)| to < from) {
+        let (mut dst, src) = masks_data.multi_slice_mut((s![to, .., ..], s![from, .., ..]));
+        dst.assign(&src);
+    }
+    masks_data.slice_axis_inplace(ndarray::Axis(0), (..keep.len()).into());
     Some((keep, Some(masks_data)))
 }
 
@@ -1993,7 +2001,7 @@ mod tests {
             ("overhangs every edge", [-4.0f32, -4.0, 99.0, 99.0]),
             ("degenerate", [4.0f32, 6.0, 4.0, 2.0]),
         ] {
-            let mut out = Array2::<f32>::zeros((oh as usize, ow as usize));
+            let mut out = Array2::<u8>::zeros((oh as usize, ow as usize));
             let bbox = Array1::from_vec(bbox.to_vec());
             let geometry = mask_geometry(mh, mw, oh, ow);
             apply_mask_proto(
@@ -2012,7 +2020,7 @@ mod tests {
                     let inside =
                         (x as f32) >= x1 && (x as f32) < x2 && (y as f32) >= y1 && (y as f32) < y2;
                     assert_eq!(
-                        out[[y, x]] > 0.5,
+                        out[[y, x]] > 0,
                         inside,
                         "{label}: pixel ({x}, {y}) = {}",
                         out[[y, x]]
@@ -2044,7 +2052,7 @@ mod tests {
         // are dropped like in Ultralytics.
         assert_eq!(keep, [1, 2]);
         let mut index = 0;
-        let mut sink = |mask: ArrayView2<'_, f32>, bbox: ArrayView1<'_, f32>| {
+        let mut sink = |mask: ArrayView2<'_, u8>, bbox: ArrayView1<'_, f32>| {
             assert_eq!(mask, full.index_axis(ndarray::Axis(0), index));
             assert_eq!(bbox, boxes.row(keep[index]));
             index += 1;

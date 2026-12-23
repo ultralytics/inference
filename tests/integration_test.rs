@@ -467,7 +467,7 @@ fn test_tracked_masks_fit_their_boxes() {
     {
         let set: Vec<(usize, usize)> = mask
             .indexed_iter()
-            .filter(|&(_, &v)| v > 0.0)
+            .filter(|&(_, &v)| v > 0)
             .map(|(i, _)| i)
             .collect();
         let inside = |v: usize, lo: f32, hi: f32| (lo - 2.0..=hi + 2.0).contains(&(v as f32));
