@@ -612,7 +612,8 @@ type GlyphCache = HashMap<(u16, u32, u32, u32), Option<(i32, i32, usize, Vec<f32
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    clippy::suboptimal_flops
 )]
 fn draw_text(
     img: &mut image::RgbImage,
@@ -703,7 +704,9 @@ fn draw_text(
             if v > 0.0 && (0..width).contains(&px) && (0..height).contains(&py) {
                 let pixel = img.get_pixel_mut(px as u32, py as u32);
                 let v = v.clamp(0.0, 1.0);
-                *pixel = imageproc::pixelops::weighted_sum(*pixel, color, 1.0 - v, v);
+                for (dst, src) in pixel.0.iter_mut().zip(color.0) {
+                    *dst = (f32::from(*dst) * (1.0 - v) + f32::from(src) * v) as u8;
+                }
             }
         }
     }
