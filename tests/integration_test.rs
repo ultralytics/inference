@@ -317,13 +317,28 @@ fn test_predict_with_masks() {
             seen += 1;
         })
         .unwrap();
-    assert_eq!((seen, streamed.boxes.unwrap().data), (masks.dim().0, boxes));
+    assert_eq!(seen, masks.dim().0);
+    assert_eq!(streamed.boxes.as_ref().unwrap().data, boxes);
     assert!(streamed.masks.is_none());
+
+    let mut expected = masks.outer_iter().zip(boxes.outer_iter());
+    let measured = model
+        .predict_with_mask_moments(&image, |m, bbox| {
+            let (mask, row) = expected.next().unwrap();
+            let stats = ultralytics_inference::MaskMoments::from_mask(&mask).unwrap();
+            assert_eq!(bbox, row);
+            assert_eq!((m.area, m.bounds), (stats.area, stats.bounds));
+            let (x, y) = stats.centroid;
+            assert!((m.centroid.0 - x).hypot(m.centroid.1 - y) < 1e-8);
+        })
+        .unwrap();
+    assert!(expected.next().is_none() && measured.masks.is_none());
 
     let tiled = InferenceConfig::new().with_tile(640);
     let mut model =
         ultralytics_inference::YOLOModel::load_with_config("yolo26n-seg.onnx", tiled).unwrap();
     assert!(model.predict_with_masks(&image, |_, _| ()).is_err());
+    assert!(model.predict_with_mask_moments(&image, |_, _| ()).is_err());
 }
 
 /// The default sources: the OCR command without `--model` or `--source` reads the default images
