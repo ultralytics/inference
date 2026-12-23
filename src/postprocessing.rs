@@ -830,26 +830,6 @@ fn select_rows<D: ndarray::RemoveAxis>(rows: Array<f32, D>, keep: &[usize]) -> A
     }
 }
 
-/// Compute mask logits in blocks of pixels, keeping each dot product over all channels intact.
-fn mask_logits(coeffs: &Array2<f32>, protos: &ArrayView2<'_, f32>) -> Array2<f32> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use ndarray::{Axis, linalg::general_mat_mul};
-
-        const BLOCK_COLS: usize = 2048;
-        if protos.ncols() > BLOCK_COLS && rayon::current_num_threads() > 1 {
-            let mut logits = Array2::zeros((coeffs.nrows(), protos.ncols()));
-            logits
-                .axis_chunks_iter_mut(Axis(1), BLOCK_COLS)
-                .into_par_iter()
-                .zip(protos.axis_chunks_iter(Axis(1), BLOCK_COLS))
-                .for_each(|(mut out, block)| general_mat_mul(1.0, coeffs, &block, 0.0, &mut out));
-            return logits;
-        }
-    }
-    coeffs.dot(protos)
-}
-
 /// Combine per-detection mask coefficients with the prototype masks, then crop/resize each
 /// to the original image size with `retina_masks`, tiling, `on_mask` or a stretched input,
 /// otherwise to the model input size like Ultralytics, cropped to `input` (the input-scale
@@ -882,7 +862,6 @@ fn build_instance_masks(
             return None;
         }
     };
-    let masks_flat = mask_logits(mask_coeffs, &protos);
 
     let (oh, ow) = preprocess.orig_shape;
     // A stretched input has no letterbox padding to crop, so like the Ultralytics
@@ -898,22 +877,29 @@ fn build_instance_masks(
         (input.0, input.1, whole)
     };
     let apply =
-        |mask_out: ArrayViewMut2<u8>, mask_flat: ArrayView1<f32>, box_data: ArrayView1<f32>| {
-            let logits = mask_flat
-                .as_slice()
-                .expect("dot output rows are contiguous");
+        |mask_out: ArrayViewMut2<u8>, coeffs: ArrayView1<f32>, box_data: ArrayView1<f32>| {
+            // Only the prototype rows the box samples, with a margin for the interpolation.
+            let (f, [_, top, _, nh]) = geometry;
+            let row = |y: f32| (f64::from(y) * nh as f64 / f64::from(h) + top as f64) / f as f64;
+            let y0 = ((row(box_data[1]) - 4.0).max(0.0) as usize).min(mh);
+            let y1 = ((row(box_data[3]) + 5.0).max(0.0) as usize).clamp(y0, mh);
+            let mut logits = ndarray::Array1::<f32>::zeros(mh * mw);
+            let rows = s![y0 * mw..y1 * mw];
+            for (&c, proto) in coeffs.iter().zip(protos.outer_iter()) {
+                logits.slice_mut(rows).scaled_add(c, &proto.slice(rows));
+            }
+            let logits = logits.as_slice().expect("logits are contiguous");
             apply_mask_proto(mask_out, logits, &box_data, (mw, mh), (w, h), geometry)
         };
     if let Some(on_mask) = on_mask {
         let mut mask = Array2::<u8>::zeros((h as usize, w as usize));
         let mut keep = Vec::new();
-        for (i, (mask_flat, box_data)) in masks_flat
+        for (i, (coeffs, box_data)) in mask_coeffs
             .outer_iter()
             .zip(boxes_data.outer_iter())
             .enumerate()
         {
-            if let Some((x_start, y_start, x_end, y_end)) =
-                apply(mask.view_mut(), mask_flat, box_data)
+            if let Some((x_start, y_start, x_end, y_end)) = apply(mask.view_mut(), coeffs, box_data)
             {
                 on_mask(mask.view(), box_data);
                 keep.push(i);
@@ -927,7 +913,7 @@ fn build_instance_masks(
     let mut masks_data = Array3::zeros((n, h as usize, w as usize));
     let mut filled = ndarray::Array1::from_elem(n, false);
     let zip = Zip::from(masks_data.outer_iter_mut())
-        .and(masks_flat.outer_iter())
+        .and(mask_coeffs.outer_iter())
         .and(crop_boxes.outer_iter())
         .and(&mut filled);
     // rayon on native, sequential on wasm (no threads); see `crate::parallel`.
@@ -2047,13 +2033,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_mask_logits_match_dot_with_partial_last_block() {
-        let coeffs = ndarray::array![[1.0, -0.5], [0.25, 2.0]];
-        let protos = Array2::from_shape_fn((2, 4097), |(i, j)| f32::from((i * 4097 + j) as u16));
-        assert_eq!(mask_logits(&coeffs, &protos.view()), coeffs.dot(&protos));
     }
 
     #[test]
