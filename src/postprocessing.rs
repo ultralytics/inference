@@ -736,7 +736,7 @@ fn box_span(a: f32, b: f32, n: u32) -> Option<(usize, usize)> {
 )]
 fn apply_mask_proto(
     mask_out: ArrayViewMut2<u8>,
-    logits: &[f32],
+    (coeffs, protos): (ArrayView1<f32>, &ArrayView2<f32>),
     box_data: &ArrayView1<f32>,
     (mw, mh): (usize, usize),
     (ow, oh): (u32, u32),
@@ -756,6 +756,14 @@ fn apply_mask_proto(
     };
     let (x0, x1) = window(x_start, box_w, sx, nw);
     let (y0, y1) = window(y_start, box_h, sy, nh);
+    // Combine the prototypes only on the rows of that window, plus the neighbors `f` samples.
+    let mut logits = vec![0.0; mw * mh];
+    let rows = ((top + y0) / f).saturating_sub(1) * mw..((top + y1).div_ceil(f) + 1).min(mh) * mw;
+    let mut sum = ndarray::ArrayViewMut1::from(&mut logits[rows.clone()]);
+    for (&c, proto) in coeffs.iter().zip(protos.outer_iter()) {
+        sum.scaled_add(c, &proto.slice(s![rows.clone()]));
+    }
+    let logits = logits.as_slice();
     let (up, mut window);
     let (content, src_dim, ox, oy): (&[f32], (usize, usize), f64, f64) = if f == 1
         && (left == 0 || x0 > 0)
@@ -878,18 +886,14 @@ fn build_instance_masks(
     };
     let apply =
         |mask_out: ArrayViewMut2<u8>, coeffs: ArrayView1<f32>, box_data: ArrayView1<f32>| {
-            // Only the prototype rows the box samples, with a margin for the interpolation.
-            let (f, [_, top, _, nh]) = geometry;
-            let row = |y: f32| (f64::from(y) * nh as f64 / f64::from(h) + top as f64) / f as f64;
-            let y0 = ((row(box_data[1]) - 4.0).max(0.0) as usize).min(mh);
-            let y1 = ((row(box_data[3]) + 5.0).max(0.0) as usize).clamp(y0, mh);
-            let mut logits = ndarray::Array1::<f32>::zeros(mh * mw);
-            let rows = s![y0 * mw..y1 * mw];
-            for (&c, proto) in coeffs.iter().zip(protos.outer_iter()) {
-                logits.slice_mut(rows).scaled_add(c, &proto.slice(rows));
-            }
-            let logits = logits.as_slice().expect("logits are contiguous");
-            apply_mask_proto(mask_out, logits, &box_data, (mw, mh), (w, h), geometry)
+            apply_mask_proto(
+                mask_out,
+                (coeffs, &protos),
+                &box_data,
+                (mw, mh),
+                (w, h),
+                geometry,
+            )
         };
     if let Some(on_mask) = on_mask {
         let mut mask = Array2::<u8>::zeros((h as usize, w as usize));
@@ -1997,13 +2001,14 @@ mod tests {
     #[test]
     #[allow(clippy::cast_precision_loss)]
     fn test_apply_mask_proto_writes_only_inside_the_box() {
-        let (mw, mh, ow, oh) = (8usize, 8usize, 8u32, 8u32);
+        let (mw, mh, ow, oh) = (160usize, 160usize, 8u32, 8u32);
         // Positive logits, so every pixel inside the box is kept.
-        let logits = vec![10.0f32; mw * mh];
+        let protos = Array2::from_elem((1, mw * mh), 10.0f32);
 
         for (label, bbox) in [
             ("interior", [2.0f32, 3.0, 5.0, 6.0]),
             ("overhangs every edge", [-4.0f32, -4.0, 99.0, 99.0]),
+            ("ends just inside a pixel", [0.2f32, 0.2, 1.1, 1.1]),
             ("degenerate", [4.0f32, 6.0, 4.0, 2.0]),
         ] {
             let mut out = Array2::<u8>::zeros((oh as usize, ow as usize));
@@ -2011,7 +2016,7 @@ mod tests {
             let geometry = mask_geometry(mh, mw, oh, ow);
             apply_mask_proto(
                 out.view_mut(),
-                &logits,
+                (ndarray::aview1(&[1.0]), &protos.view()),
                 &bbox.view(),
                 (mw, mh),
                 (ow, oh),
