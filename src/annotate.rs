@@ -909,24 +909,26 @@ fn mark_cover(px: &mut [u8; 4], color: Color) {
     ];
 }
 
-/// Rasterize input-size `mask_data` into `cover` (`height * width`) by cropping the letterbox
-/// content and scaling bilinearly in f32 like `PyTorch` `interpolate` (which can spill past the
-/// box). Crop geometry and bilinear taps are computed once across all `count` detections.
+/// Blend the instance masks over `img` like the Ultralytics annotator: every mask covering a
+/// pixel halves it, then half the brightest of their class colors is added per channel.
+/// Input-size masks are cropped to the letterbox content and scaled bilinearly in f32 like
+/// `PyTorch` `interpolate`, which can spill past the box.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn cover_scaled_masks(
-    cover: &mut [[u8; 4]],
-    mask_data: &ndarray::ArrayView3<'_, f32>,
-    cls: &ndarray::ArrayView1<'_, f32>,
-    colors: &[Color],
-    count: usize,
-    (width, height): (u32, u32),
-) {
-    let (_, mh, mw) = mask_data.dim();
+fn draw_masks(img: &mut image::RgbImage, result: &Results) {
+    let (Some(boxes), Some(masks)) = (result.boxes.as_ref(), result.masks.as_ref()) else {
+        return;
+    };
+    let (n, mh, mw) = masks.data.dim();
+    if n == 0 {
+        return;
+    }
+    let (width, height) = img.dimensions();
     let w = width as usize;
+    let mask_data = masks.data.as_standard_layout();
     let [left, top, nw, nh] = crate::postprocessing::content_crop(mh, mw, height, width);
     let taps = |n: usize, out: u32| -> Vec<(usize, usize, f32)> {
         let scale = n as f32 / out as f32;
@@ -938,130 +940,88 @@ fn cover_scaled_masks(
             })
             .collect()
     };
-    let (xs, ys) = (taps(nw, width), taps(nh, height));
+    let scaled = ((mh, mw) != (height as usize, w)).then(|| (taps(nw, width), taps(nh, height)));
     // Taps only grow, so the pixels sampling `lo..=hi` are one run.
     let run = |taps: &[(usize, usize, f32)], lo: usize, hi: usize| {
-        let a = taps.iter().position(|t| t.1 >= lo).unwrap_or(taps.len());
-        let b = taps.iter().rposition(|t| t.0 <= hi).map_or(0, |b| b + 1);
-        a..b.max(a)
+        taps.partition_point(|t| t.1 < lo)..taps.partition_point(|t| t.0 <= hi)
     };
 
-    for i in 0..count {
-        let color = Color::for_class(colors, cls[i] as usize);
-        let content = mask_data
-            .index_axis(ndarray::Axis(0), i)
-            .slice_move(ndarray::s![top..top + nh, left..left + nw]);
-        let mut bounds: Option<[usize; 4]> = None;
-        for (y, row) in content.rows().into_iter().enumerate() {
-            let s = row.to_slice().expect("standard layout row is contiguous");
-            if let Some(lo) = s.iter().position(|&v| v > 0.0) {
-                let hi = s[lo..]
-                    .iter()
-                    .rposition(|&v| v > 0.0)
-                    .map_or(lo, |r| lo + r);
-                bounds = Some(bounds.map_or([y, y, lo, hi], |[y0, _, x0, x1]| {
-                    [y0, y, x0.min(lo), x1.max(hi)]
-                }));
-            }
-        }
-        let Some([y_lo, y_hi, x_lo, x_hi]) = bounds else {
-            continue;
-        };
-        let (xr, yr) = (run(&xs, x_lo, x_hi), run(&ys, y_lo, y_hi));
-        for y in yr {
-            let (y0, y1, ly) = ys[y];
-            let inv_ly = 1.0 - ly;
-            let r0 = content
-                .row(y0)
-                .to_slice()
-                .expect("standard layout row is contiguous");
-            let r1 = content
-                .row(y1)
-                .to_slice()
-                .expect("standard layout row is contiguous");
-            let dst = &mut cover[y * w + xr.start..y * w + xr.end];
-            for (px, &(x0, x1, lx)) in dst.iter_mut().zip(&xs[xr.clone()]) {
-                let v0 = lx.mul_add(r0[x1], (1.0 - lx) * r0[x0]);
-                let v1 = lx.mul_add(r1[x1], (1.0 - lx) * r1[x0]);
-                if ly.mul_add(v1, inv_ly * v0) > 0.5 {
-                    mark_cover(px, color);
-                }
-            }
-        }
-    }
-}
-
-/// Blend the instance masks over `img` like the Ultralytics annotator: every mask covering a
-/// pixel halves its value, then half the brightest mask color is added per channel.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn draw_masks(img: &mut image::RgbImage, result: &Results) {
-    let (Some(boxes), Some(masks)) = (result.boxes.as_ref(), result.masks.as_ref()) else {
-        return;
-    };
-    let (n_masks, mh, mw) = masks.data.dim();
-    let count = boxes.len().min(n_masks);
-    let (width, height) = img.dimensions();
-    if count == 0 {
-        return;
-    }
+    // Each mask with its class color and the image columns and rows it can cover.
     let (xyxy, cls) = (boxes.xyxy(), boxes.cls());
-    let w = width as usize;
-    let mask_data = masks.data.as_standard_layout();
-
-    // Per pixel, the brightest class color of the masks covering it and how many cover it.
-    let mut cover = vec![[0u8; 4]; w * height as usize];
-    if (mh, mw) == (height as usize, w) {
-        // Original-size masks only fill their box.
-        let side = |v: f32, n: u32| v.max(0.0).min(n as f32).ceil() as usize;
-        for i in 0..count {
-            let color = Color::for_class(&result.colors, cls[i] as usize);
-            let plane = mask_data.index_axis(ndarray::Axis(0), i);
-            let (x1, y1) = (side(xyxy[[i, 0]], width), side(xyxy[[i, 1]], height));
-            let (x2, y2) = (side(xyxy[[i, 2]], width), side(xyxy[[i, 3]], height));
-            let columns = x1..x2.max(x1);
-            let rows = cover[y1 * w..y2.max(y1) * w].par_chunks_mut(w.max(1));
-            #[cfg(not(target_arch = "wasm32"))]
-            let rows = rows.with_min_len(65_536usize.div_ceil(columns.len().max(1)));
-            rows.enumerate().for_each(|(dy, row)| {
-                let hits = plane.row(y1 + dy);
-                let hits = hits.to_slice().expect("standard layout row is contiguous");
-                for (&m, px) in hits[columns.clone()].iter().zip(&mut row[columns.clone()]) {
-                    if m > 0.5 {
-                        mark_cover(px, color);
-                    }
-                }
-            });
+    let layer = |i: usize| {
+        let color = Color::for_class(&result.colors, cls[i] as usize);
+        let plane = mask_data.index_axis(ndarray::Axis(0), i);
+        let Some((xs, ys)) = &scaled else {
+            // Original-size masks only fill their box.
+            let side = |k: usize, n: u32| xyxy[[i, k]].max(0.0).min(n as f32).ceil() as usize;
+            let x1 = side(0, width);
+            return Some((
+                plane,
+                color,
+                x1..side(2, width).max(x1),
+                side(1, height)..side(3, height),
+            ));
+        };
+        let content = plane.slice_move(ndarray::s![top..top + nh, left..left + nw]);
+        let (mut rows, mut span) = ((nh, 0), (nw, 0));
+        for (y, row) in content.outer_iter().enumerate() {
+            if let Some(lo) = row.iter().position(|&v| v > 0.0) {
+                let hi = row.iter().rposition(|&v| v > 0.0).unwrap_or(lo);
+                rows = (rows.0.min(y), y);
+                span = (span.0.min(lo), span.1.max(hi));
+            }
         }
-    } else {
-        cover_scaled_masks(
-            &mut cover,
-            &mask_data.view(),
-            &cls,
-            &result.colors,
-            count,
-            (width, height),
-        );
-    }
+        (rows.0 < nh).then(|| {
+            (
+                content,
+                color,
+                run(xs, span.0, span.1),
+                run(ys, rows.0, rows.1),
+            )
+        })
+    };
+    let layers: Vec<_> = (0..n.min(boxes.len()))
+        .into_par_iter()
+        .filter_map(layer)
+        .collect();
 
     // Rows are independent, so blend them across cores; `crate::parallel` is sequential on wasm.
     img.as_flat_samples_mut()
         .samples
-        .par_chunks_mut(BLEND_CHUNK * 3)
+        .par_chunks_mut((w * 3).max(1))
         .enumerate()
-        .for_each(|(c, dst)| {
-            let cover = &cover[c * BLEND_CHUNK..];
-            for (px, cover) in dst.as_chunks_mut::<3>().0.iter_mut().zip(cover) {
-                if cover[3] == 0 {
-                    continue;
+        .for_each(|(y, dst)| {
+            // Per pixel, the brightest class color of the masks covering it and how many cover it.
+            let mut cover = Vec::new();
+            for (plane, color, xr, _) in layers.iter().filter(|l| l.3.contains(&y)) {
+                cover.resize(w, [0; 4]);
+                let px = cover[xr.clone()].iter_mut();
+                let row = |y| plane.row(y).to_slice().expect("standard layout");
+                if let Some((xs, ys)) = &scaled {
+                    let (y0, y1, ly) = ys[y];
+                    let (r0, r1) = (row(y0), row(y1));
+                    for (px, &(x0, x1, lx)) in px.zip(&xs[xr.clone()]) {
+                        let v0 = lx.mul_add(r0[x1], (1.0 - lx) * r0[x0]);
+                        let v1 = lx.mul_add(r1[x1], (1.0 - lx) * r1[x0]);
+                        if ly.mul_add(v1, (1.0 - ly) * v0) > 0.5 {
+                            mark_cover(px, *color);
+                        }
+                    }
+                } else {
+                    for (px, &m) in px.zip(&row(y)[xr.clone()]) {
+                        if m > 0.5 {
+                            mark_cover(px, *color);
+                        }
+                    }
                 }
-                // midpoint applies the final halving.
-                let shift = u32::from(cover[3] - 1);
-                for (channel, &tint) in px.iter_mut().zip(cover) {
-                    *channel = channel.unbounded_shr(shift).midpoint(tint);
+            }
+            for (px, cover) in dst.as_chunks_mut::<3>().0.iter_mut().zip(&cover) {
+                if cover[3] > 0 {
+                    for (channel, &tint) in px.iter_mut().zip(cover) {
+                        // `midpoint` adds the tint and does the last halving.
+                        let halved = channel.unbounded_shr(u32::from(cover[3]) - 1);
+                        *channel = halved.midpoint(tint);
+                    }
                 }
             }
         });
