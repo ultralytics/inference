@@ -345,6 +345,8 @@ fn test_predict_with_masks_rejects_unsupported_configs() {
         if !models_available(&[name]) {
             continue;
         }
+        // Avoid compiling the same CoreML cache entry as test_predict_with_masks in parallel.
+        let config = config.with_device(ultralytics_inference::Device::Cpu);
         let mut model = YOLOModel::load_with_config(name, config).unwrap();
         let result = model.predict_with_masks(&image, |_, _| panic!("unexpected mask"));
         assert!(
