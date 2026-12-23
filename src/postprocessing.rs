@@ -33,7 +33,7 @@ use crate::utils::{nms_rotated_per_class, nms_sorted_per_class, xywh_to_xyxy};
 type MaskSink<'a> = dyn for<'b> FnMut(ArrayView2<'b, u8>, ArrayView1<'b, f32>) + 'a;
 
 /// Rows of an instance mask resized at a time.
-const MASK_STRIP: usize = 64;
+const MASK_STRIP: usize = 16;
 
 /// Where the four sample points of a box lie along its edges, top-left to bottom-right.
 const QUARTERS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];

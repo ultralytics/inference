@@ -2014,11 +2014,32 @@ impl YOLOModel {
                 (w as usize) * (h as usize) * 3
             })
             .sum();
-        let copy_frames = || {
-            let copy_one = |(image, conv): (&&DynamicImage, &Option<image::RgbImage>)| {
-                conv.is_none().then(|| image.to_rgb8())
-            };
-            crate::parallel::map_each(images.iter().zip(&converted).collect(), copy_one)
+        // Reserved on this thread, as glibc keeps freed blocks per allocating thread and copies
+        // reserved by the workers would pile up across the pool.
+        let mut frames: Vec<_> = images
+            .iter()
+            .zip(&converted)
+            .map(|(image, conv)| {
+                let rgb = image.as_rgb8().filter(|_| conv.is_none());
+                let buf = Vec::with_capacity(rgb.map_or(0, |rgb| rgb.as_raw().len()));
+                (*image, conv, buf)
+            })
+            .collect();
+        let mut copy_frames = || {
+            let copy_one =
+                |(image, conv, mut buf): (&DynamicImage, &Option<image::RgbImage>, Vec<u8>)| {
+                    conv.is_none().then(|| {
+                        image.as_rgb8().map_or_else(
+                            || image.to_rgb8(),
+                            |rgb| {
+                                buf.extend_from_slice(rgb.as_raw());
+                                image::RgbImage::from_raw(rgb.width(), rgb.height(), buf)
+                                    .expect("the buffer holds the whole frame")
+                            },
+                        )
+                    })
+                };
+            crate::parallel::map_each(std::mem::take(&mut frames), copy_one)
         };
         let overlap_copy = images.len() > 1 || copy_bytes >= 4 * 1024 * 1024;
         let mut copied_rgb = if overlap_copy {
