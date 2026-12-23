@@ -830,6 +830,26 @@ fn select_rows<D: ndarray::RemoveAxis>(rows: Array<f32, D>, keep: &[usize]) -> A
     }
 }
 
+/// Compute mask logits in blocks of pixels, keeping each dot product over all channels intact.
+fn mask_logits(coeffs: &Array2<f32>, protos: &ArrayView2<'_, f32>) -> Array2<f32> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use ndarray::{Axis, linalg::general_mat_mul};
+
+        const BLOCK_COLS: usize = 2048;
+        if protos.ncols() > BLOCK_COLS && rayon::current_num_threads() > 1 {
+            let mut logits = Array2::zeros((coeffs.nrows(), protos.ncols()));
+            logits
+                .axis_chunks_iter_mut(Axis(1), BLOCK_COLS)
+                .into_par_iter()
+                .zip(protos.axis_chunks_iter(Axis(1), BLOCK_COLS))
+                .for_each(|(mut out, block)| general_mat_mul(1.0, coeffs, &block, 0.0, &mut out));
+            return logits;
+        }
+    }
+    coeffs.dot(protos)
+}
+
 /// Combine per-detection mask coefficients with the prototype masks, then crop/resize each
 /// to the original image size with `retina_masks`, tiling, `on_mask` or a stretched input,
 /// otherwise to the model input size like Ultralytics, cropped to `input` (the input-scale
@@ -862,8 +882,7 @@ fn build_instance_masks(
             return None;
         }
     };
-    // Matrix mul: [N, num_masks] x [num_masks, mh*mw] -> [N, mh*mw]
-    let masks_flat = mask_coeffs.dot(&protos);
+    let masks_flat = mask_logits(mask_coeffs, &protos);
 
     let (oh, ow) = preprocess.orig_shape;
     // A stretched input has no letterbox padding to crop, so like the Ultralytics
@@ -2028,6 +2047,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_mask_logits_match_dot_with_partial_last_block() {
+        let coeffs = ndarray::array![[1.0, -0.5], [0.25, 2.0]];
+        let protos = Array2::from_shape_fn((2, 4097), |(i, j)| f32::from((i * 4097 + j) as u16));
+        assert_eq!(mask_logits(&coeffs, &protos.view()), coeffs.dot(&protos));
     }
 
     #[test]
