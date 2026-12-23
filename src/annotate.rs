@@ -992,13 +992,11 @@ fn cover_scaled_masks(
 }
 
 /// Blend the instance masks over `img` like the Ultralytics annotator: every mask covering a
-/// pixel halves it, then half the brightest of their class colors is added per channel, in `f32`
-/// steps like `PyTorch`.
+/// pixel halves its value, then half the brightest mask color is added per channel.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::suboptimal_flops // PyTorch rounds each multiply and add
+    clippy::cast_precision_loss
 )]
 fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     let (Some(boxes), Some(masks)) = (result.boxes.as_ref(), result.masks.as_ref()) else {
@@ -1024,20 +1022,19 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
             let plane = mask_data.index_axis(ndarray::Axis(0), i);
             let (x1, y1) = (side(xyxy[[i, 0]], width), side(xyxy[[i, 1]], height));
             let (x2, y2) = (side(xyxy[[i, 2]], width), side(xyxy[[i, 3]], height));
-            for (dy, hits) in plane
-                .slice(ndarray::s![y1..y2.max(y1), x1..x2.max(x1)])
-                .rows()
-                .into_iter()
-                .enumerate()
-            {
+            let columns = x1..x2.max(x1);
+            let rows = cover[y1 * w..y2.max(y1) * w].par_chunks_mut(w.max(1));
+            #[cfg(not(target_arch = "wasm32"))]
+            let rows = rows.with_min_len(65_536usize.div_ceil(columns.len().max(1)));
+            rows.enumerate().for_each(|(dy, row)| {
+                let hits = plane.row(y1 + dy);
                 let hits = hits.to_slice().expect("standard layout row is contiguous");
-                let start = (y1 + dy) * w + x1;
-                for (&m, px) in hits.iter().zip(&mut cover[start..start + hits.len()]) {
+                for (&m, px) in hits[columns.clone()].iter().zip(&mut row[columns.clone()]) {
                     if m > 0.5 {
                         mark_cover(px, color);
                     }
                 }
-            }
+            });
         }
     } else {
         cover_scaled_masks(
@@ -1051,7 +1048,6 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
     }
 
     // Rows are independent, so blend them across cores; `crate::parallel` is sequential on wasm.
-    let alpha = 0.5_f32;
     img.as_flat_samples_mut()
         .samples
         .par_chunks_mut(BLEND_CHUNK * 3)
@@ -1059,10 +1055,13 @@ fn draw_masks(img: &mut image::RgbImage, result: &Results) {
         .for_each(|(c, dst)| {
             let cover = &cover[c * BLEND_CHUNK..];
             for (px, cover) in dst.as_chunks_mut::<3>().0.iter_mut().zip(cover) {
-                let keep = (1.0 - alpha).powi(i32::from(cover[3]));
+                if cover[3] == 0 {
+                    continue;
+                }
+                // midpoint applies the final halving.
+                let shift = u32::from(cover[3] - 1);
                 for (channel, &tint) in px.iter_mut().zip(cover) {
-                    let tint = f32::from(tint) / 255.0 * alpha;
-                    *channel = ((f32::from(*channel) / 255.0 * keep + tint) * 255.0) as u8;
+                    *channel = channel.unbounded_shr(shift).midpoint(tint);
                 }
             }
         });
