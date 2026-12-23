@@ -333,6 +333,27 @@ fn test_predict_with_masks() {
     );
 }
 
+#[test]
+fn test_predict_with_masks_rejects_unsupported_configs() {
+    use ultralytics_inference::{InferenceError, YOLOModel};
+
+    let image = image::DynamicImage::new_rgb8(64, 48);
+    for (name, config) in [
+        ("yolo26n.onnx", InferenceConfig::new()),
+        ("yolo26n-seg.onnx", InferenceConfig::new().with_tile(640)),
+    ] {
+        if !models_available(&[name]) {
+            continue;
+        }
+        let mut model = YOLOModel::load_with_config(name, config).unwrap();
+        let result = model.predict_with_masks(&image, |_, _| panic!("unexpected mask"));
+        assert!(
+            matches!(result, Err(InferenceError::ConfigError(_))),
+            "{name}"
+        );
+    }
+}
+
 /// The default sources: the OCR command without `--model` or `--source` reads the default images
 /// with its default model, saving and printing what it reads, and `predict_default` detects in them.
 #[cfg(feature = "annotate")]
