@@ -296,6 +296,36 @@ fn models_available(names: &[&str]) -> bool {
         .all(|name| ultralytics_inference::download::try_download_model(name).is_ok())
 }
 
+/// Streamed masks match the ones `predict_image` keeps, and tiling is rejected.
+#[test]
+fn test_predict_with_masks() {
+    if !models_available(&["yolo26n-seg.onnx"]) {
+        return;
+    }
+    let mut model = ultralytics_inference::YOLOModel::load("yolo26n-seg.onnx").unwrap();
+    let image = image::open(BUS).unwrap();
+    let kept = model
+        .predict_image(&image, String::new())
+        .unwrap()
+        .remove(0);
+    let (boxes, masks) = (kept.boxes.unwrap().data, kept.masks.unwrap().data);
+    let mut seen = 0;
+    let streamed = model
+        .predict_with_masks(&image, |mask, bbox| {
+            assert_eq!(bbox, boxes.row(seen));
+            assert_eq!(mask, masks.index_axis(ndarray::Axis(0), seen));
+            seen += 1;
+        })
+        .unwrap();
+    assert_eq!((seen, streamed.boxes.unwrap().data), (masks.dim().0, boxes));
+    assert!(streamed.masks.is_none());
+
+    let tiled = InferenceConfig::new().with_tile(640);
+    let mut model =
+        ultralytics_inference::YOLOModel::load_with_config("yolo26n-seg.onnx", tiled).unwrap();
+    assert!(model.predict_with_masks(&image, |_, _| ()).is_err());
+}
+
 /// The default sources: the OCR command without `--model` or `--source` reads the default images
 /// with its default model, saving and printing what it reads, and `predict_default` detects in them.
 #[cfg(feature = "annotate")]

@@ -291,7 +291,7 @@ impl YOLOModel {
         let (w, h) = image.dimensions();
         let windows = tile_windows(h, w, size, overlap);
         if windows == [[0, 0, w, h]] {
-            let mut results = self.predict_internal(&[image], &[path])?;
+            let mut results = self.predict_internal(&[image], &[path], None)?;
             return Ok(results.pop().unwrap_or_default());
         }
 
@@ -303,7 +303,9 @@ impl YOLOModel {
                 .map(|&[x1, y1, x2, y2]| image.crop_imm(x1, y1, x2 - x1, y2 - y1))
                 .collect();
             let refs: Vec<_> = crops.iter().collect();
-            for mut results in self.predict_internal(&refs, &vec![path.clone(); crops.len()])? {
+            for mut results in
+                self.predict_internal(&refs, &vec![path.clone(); crops.len()], None)?
+            {
                 loose.extend(results.drain(1..));
                 results[0].orig_img = Array3::zeros((0, 0, 3));
                 tiles.extend(results);

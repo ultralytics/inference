@@ -23,6 +23,7 @@ use crate::download::{default_images, download_image, try_download_model};
 use crate::error::{InferenceError, Result};
 use crate::inference::{InferenceConfig, Quantization};
 use crate::metadata::ModelMetadata;
+use crate::postprocessing::MaskSink;
 use crate::preprocessing::{
     calculate_rect_size, image_to_array, preprocess_for_task, rgb_to_array, stride_imgsz,
 };
@@ -1140,12 +1141,10 @@ impl YOLOModel {
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
         features: Option<&(&[f32], Vec<usize>)>,
+        on_mask: Option<&mut MaskSink<'_>>,
     ) -> Vec<Vec<Results>> {
         let start_postprocess = Instant::now();
-        let decode_one = |(i, (orig_img, pre)): (
-            usize,
-            (Array3<u8>, &crate::preprocessing::PreprocessResult),
-        )| {
+        let decode_one = |(i, (orig_img, pre)), on_mask: Option<&mut MaskSink<'_>>| {
             let (main, loose) = crate::postprocessing::postprocess_frame(
                 Self::slice_batch_output(outputs, i),
                 metadata,
@@ -1159,12 +1158,16 @@ impl YOLOModel {
                 ),
                 loose_iou,
                 features.map(|f| Self::slice_batch_output(std::slice::from_ref(f), i).remove(0)),
-                None,
+                on_mask,
             );
             std::iter::once(main).chain(loose).collect()
         };
-        let images = image_arrays.into_iter().zip(preprocessed).enumerate();
-        let batch_results = crate::parallel::map_each(images.collect(), decode_one);
+        let mut images = image_arrays.into_iter().zip(preprocessed).enumerate();
+        let batch_results = match on_mask {
+            // One image streams its masks; a fixed batch pads it with copies.
+            Some(sink) => vec![decode_one(images.next().expect("one image"), Some(sink))],
+            None => crate::parallel::map_each(images.collect(), |image| decode_one(image, None)),
+        };
         Self::apply_postprocess_time(batch_results, start_postprocess)
     }
 
@@ -1224,6 +1227,7 @@ impl YOLOModel {
         inference_shape: (u32, u32),
         loose_iou: Option<f32>,
         sample_features: bool,
+        on_mask: Option<&mut MaskSink<'_>>,
     ) -> Result<Vec<Vec<Results>>> {
         let output = |name: &String| {
             outputs
@@ -1286,6 +1290,7 @@ impl YOLOModel {
             inference_shape,
             loose_iou,
             feature_view.as_ref(),
+            on_mask,
         ))
     }
 
@@ -1662,7 +1667,7 @@ impl YOLOModel {
         let results = if self.config.tile.is_some() {
             self.predict_tiled(image, path)?
         } else {
-            self.predict_internal(&[image], &[path])?
+            self.predict_internal(&[image], &[path], None)?
                 .pop()
                 .unwrap_or_default()
         };
@@ -1678,6 +1683,30 @@ impl YOLOModel {
             );
         }
         Ok(results)
+    }
+
+    /// Predict one image, passing each instance mask to `on_mask` as it decodes instead of keeping
+    /// them all in [`Results::masks`].
+    ///
+    /// `on_mask` gets a mask at the original image size, valid for that call, and its
+    /// `[x1, y1, x2, y2, confidence, class]` row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a model that is not a segmentation one, with `tile`, or if inference
+    /// fails.
+    pub fn predict_with_masks(
+        &mut self,
+        image: &DynamicImage,
+        mut on_mask: impl FnMut(ndarray::ArrayView2<'_, f32>, ndarray::ArrayView1<'_, f32>),
+    ) -> Result<Results> {
+        if self.task() != Task::Segment || self.config.tile.is_some() {
+            return Err(InferenceError::ConfigError(
+                "predict_with_masks needs a segmentation model without tiling".into(),
+            ));
+        }
+        let mut results = self.predict_internal(&[image], &[], Some(&mut on_mask))?;
+        Ok(results.remove(0).remove(0))
     }
 
     /// Whether rectangular inference applies: requested in the config and supported by
@@ -1920,6 +1949,7 @@ impl YOLOModel {
         &mut self,
         images: &[&DynamicImage],
         paths: &[String],
+        on_mask: Option<&mut MaskSink<'_>>,
     ) -> Result<Vec<Vec<Results>>> {
         // A thread other than the capturing one has no graph yet, so it captures its own.
         if let Some(graph) = graph_mut(&mut self.graph_io)
@@ -2096,6 +2126,7 @@ impl YOLOModel {
                 inference_shape,
                 self.loose_iou,
                 feature_view.as_ref(),
+                on_mask,
             ));
         };
         Self::postprocess_outputs(
@@ -2111,6 +2142,7 @@ impl YOLOModel {
             inference_shape,
             self.loose_iou,
             self.track_features,
+            on_mask,
         )
     }
 
@@ -2182,7 +2214,7 @@ impl YOLOModel {
         }
         // Create vector of references
         let image_refs: Vec<&DynamicImage> = images.iter().collect();
-        self.predict_internal(&image_refs, paths)
+        self.predict_internal(&image_refs, paths, None)
     }
 
     /// Internal method to run inference on a batch of image references.
@@ -2190,6 +2222,7 @@ impl YOLOModel {
         &mut self,
         images: &[&DynamicImage],
         paths: &[String],
+        mut on_mask: Option<&mut MaskSink<'_>>,
     ) -> Result<Vec<Vec<Results>>> {
         if images.is_empty() {
             return Ok(Vec::new());
@@ -2206,7 +2239,8 @@ impl YOLOModel {
                 let mut chunk = images[start..end].to_vec();
                 chunk.resize(fixed, images[end - 1]);
                 let chunk_paths = &paths[start.min(paths.len())..end.min(paths.len())];
-                let mut chunk_results = self.predict_internal(&chunk, chunk_paths)?;
+                let mut chunk_results =
+                    self.predict_internal(&chunk, chunk_paths, on_mask.take())?;
                 chunk_results.truncate(end - start);
                 results.extend(chunk_results);
             }
@@ -2224,7 +2258,7 @@ impl YOLOModel {
             && Self::cuda_pre_task(self.metadata.task)
             && (images.len() == 1 || self.metadata.task != Task::Semantic)
         {
-            return self.predict_cuda_pre(images, paths);
+            return self.predict_cuda_pre(images, paths, on_mask);
         }
 
         let start_preprocess = Instant::now();
@@ -2311,6 +2345,7 @@ impl YOLOModel {
                 inference_shape,
                 self.loose_iou,
                 features.first().filter(|_| self.track_features),
+                on_mask,
             ));
         }
 
@@ -2355,6 +2390,7 @@ impl YOLOModel {
             inference_shape,
             self.loose_iou,
             self.track_features,
+            on_mask,
         )
     }
 
