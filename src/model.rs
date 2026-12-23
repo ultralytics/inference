@@ -1724,7 +1724,12 @@ impl YOLOModel {
                 "Mask streaming requires an instance segmentation model without tiling".into(),
             ));
         }
-        self.predict_internal(&[image], &[], Some(&mut on_mask))?
+        let batch = self.predict_internal(&[image], &[], Some(&mut on_mask))?;
+        Self::streaming_result(batch)
+    }
+
+    fn streaming_result(batch: Vec<Vec<Results>>) -> Result<Results> {
+        batch
             .into_iter()
             .flatten()
             .next()
@@ -2624,6 +2629,16 @@ mod tests {
             assert!(matches!(
                 YOLOModel::load(path),
                 Err(InferenceError::ModelLoadError(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_predict_with_masks_missing_result() {
+        for batch in [vec![], vec![vec![]]] {
+            assert!(matches!(
+                YOLOModel::streaming_result(batch),
+                Err(InferenceError::InferenceError(_))
             ));
         }
     }
