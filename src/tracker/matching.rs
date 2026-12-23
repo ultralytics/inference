@@ -35,22 +35,6 @@ pub(super) fn iou_distance(
     })
 }
 
-/// `1 - IoU * score` from the `IoU` cost when `fuse_score`, so confident detections match first.
-pub(super) fn fuse(
-    iou: &Array2<f64>,
-    fuse_score: bool,
-    all: &[Track],
-    dets: &[usize],
-) -> Array2<f64> {
-    let mut cost = iou.clone();
-    if fuse_score {
-        for ((_, j), v) in cost.indexed_iter_mut() {
-            *v = f64::from(1.0 - (1.0 - *v as f32) * all[dets[j]].score);
-        }
-    }
-    cost
-}
-
 /// Optimal matching of rows to columns that pairs only costs up to `thresh`, the
 /// `lap.lapjv(cost, extend_cost=True, cost_limit=thresh)` of Ultralytics. Like it, this runs
 /// the Jonker-Volgenant solver of `lap` (BSD-2, Tomas Kazmar) on the cost extended with

@@ -60,9 +60,6 @@ impl Tracker {
         tracks: &[usize],
         dets: &[usize],
     ) -> Array2<f64> {
-        if self.reid.is_none() || cost.is_empty() {
-            return cost;
-        }
         let c = &self.config;
         let prox_limit = f64::from(1.0 - c.proximity_thresh);
         let app_limit = f64::from(1.0 - c.appearance_thresh);
