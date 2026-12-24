@@ -59,11 +59,13 @@ impl Tracker {
     fn dists(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
         let iou = iou_distance(all, tracks, dets, false);
-        let mut cost = fuse(&iou, c.fuse_score, all, dets);
+        // Only the appearance cost needs the unfused `IoU` too.
+        let raw = self.reid.is_some().then(|| iou.clone());
+        let mut cost = fuse(iou, c.fuse_score, all, dets);
         if c.tracker_type.ocsort() {
             self.add_direction_cost(&mut cost, all, tracks, dets);
         }
-        self.with_appearance(cost, &iou, all, tracks, dets)
+        self.with_appearance(cost, raw.as_ref(), all, tracks, dets)
     }
 
     /// One `BYTETracker.update` step for every tracker but `TrackTrack`.

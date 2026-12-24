@@ -37,15 +37,17 @@ pub(super) fn iou_distance(
 
 /// `1 - IoU * score` from the `IoU` cost when `fuse_score`, so confident detections match first.
 pub(super) fn fuse(
-    iou: &Array2<f64>,
+    mut cost: Array2<f64>,
     fuse_score: bool,
     all: &[Track],
     dets: &[usize],
 ) -> Array2<f64> {
-    let mut cost = iou.clone();
     if fuse_score {
-        for ((_, j), v) in cost.indexed_iter_mut() {
-            *v = f64::from(1.0 - (1.0 - *v as f32) * all[dets[j]].score);
+        let scores: Vec<f32> = dets.iter().map(|&d| all[d].score).collect();
+        for row in cost.rows_mut() {
+            for (v, score) in row.into_iter().zip(&scores) {
+                *v = f64::from(1.0 - (1.0 - *v as f32) * score);
+            }
         }
     }
     cost
