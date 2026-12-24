@@ -5,17 +5,9 @@
 
 use ndarray::Array2;
 
-use super::matching::{assign, iou_distance};
+use super::matching::{assign, fuse, iou_distance};
 use super::{State, Track, Tracker, TrackerConfig, TrackerType, Warp, deep_oc_sort, pair};
 use crate::utils::calculate_iou;
-
-/// How tracks are matched to high-score detections.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Association {
-    Predicted,
-    /// `OC-SORT` uses the last observed boxes without a direction cost.
-    Recovery,
-}
 
 impl Track {
     /// Start a track with a new id.
@@ -64,35 +56,16 @@ impl Track {
 
 impl Tracker {
     /// Matching cost of `BYTETracker.get_dists` and its overrides, between arena indices.
-    pub(super) fn dists(
-        &self,
-        all: &[Track],
-        tracks: &[usize],
-        dets: &[usize],
-        association: Association,
-    ) -> Array2<f64> {
-        if tracks.is_empty() || dets.is_empty() {
-            return Array2::zeros((tracks.len(), dets.len()));
-        }
+    fn dists(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
-        let mut cost = iou_distance(all, tracks, dets, association == Association::Recovery);
-        // The proximity threshold uses the original IoU, before score and direction costs.
-        let raw_iou = self.reid.is_some().then(|| cost.clone());
-        if c.fuse_score {
-            let scores: Vec<_> = dets.iter().map(|&d| all[d].score).collect();
-            for row in cost.rows_mut() {
-                for (v, score) in row.into_iter().zip(&scores) {
-                    *v = f64::from(1.0 - (1.0 - *v as f32) * score);
-                }
-            }
-        }
-        if association == Association::Predicted && c.tracker_type.ocsort() {
+        let iou = iou_distance(all, tracks, dets, false);
+        // Only the appearance cost needs the unfused `IoU` too.
+        let raw = self.reid.is_some().then(|| iou.clone());
+        let mut cost = fuse(iou, c.fuse_score, all, dets);
+        if c.tracker_type.ocsort() {
             self.add_direction_cost(&mut cost, all, tracks, dets);
         }
-        if let Some(iou) = raw_iou {
-            return self.with_appearance(cost, &iou, all, tracks, dets);
-        }
-        cost
+        self.with_appearance(cost, raw.as_ref(), all, tracks, dets)
     }
 
     /// One `BYTETracker.update` step for every tracker but `TrackTrack`.
@@ -133,10 +106,8 @@ impl Tracker {
         };
 
         // First association: confirmed and lost tracks with the high-score detections.
-        let (matches, u_pool, u_high) = assign(
-            &self.dists(&all, &pool, &high, Association::Predicted),
-            f64::from(c.match_thresh),
-        );
+        let (matches, u_pool, u_high) =
+            assign(&self.dists(&all, &pool, &high), f64::from(c.match_thresh));
         for (t, d) in matches {
             apply(&mut all, pool[t], high[d], false);
         }
@@ -173,10 +144,7 @@ impl Tracker {
 
         // Unconfirmed tracks with the high-score detections left; unmatched ones are removed.
         let left: Vec<usize> = u_high.iter().map(|&d| high[d]).collect();
-        let (matches, u_unconfirmed, u_left) = assign(
-            &self.dists(&all, &unconfirmed, &left, Association::Predicted),
-            0.7,
-        );
+        let (matches, u_unconfirmed, u_left) = assign(&self.dists(&all, &unconfirmed, &left), 0.7);
         for (t, d) in matches {
             let (track, det) = pair(&mut all, unconfirmed[t], left[d]);
             track.update(det, frame, c, false);

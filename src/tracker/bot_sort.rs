@@ -55,11 +55,14 @@ impl Tracker {
     pub(super) fn with_appearance(
         &self,
         mut cost: Array2<f64>,
-        iou: &Array2<f64>,
+        iou: Option<&Array2<f64>>,
         all: &[Track],
         tracks: &[usize],
         dets: &[usize],
     ) -> Array2<f64> {
+        let Some(iou) = iou else {
+            return cost;
+        };
         let c = &self.config;
         let prox_limit = f64::from(1.0 - c.proximity_thresh);
         let app_limit = f64::from(1.0 - c.appearance_thresh);

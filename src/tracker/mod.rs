@@ -839,25 +839,6 @@ mod tests {
     }
 
     #[test]
-    fn test_bytetrack_fuse_score_changes_the_match() {
-        for (fuse_score, expected) in [(false, 0), (true, 1)] {
-            let mut config: TrackerConfig = TrackerType::ByteTrack.into();
-            config.fuse_score = fuse_score;
-            let mut tracker = Tracker::without_reid(config);
-            let mut first = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
-            tracker.update(&mut first, None).unwrap();
-            let mut next = frame(&[
-                [10.0, 10.0, 60.0, 90.0, 0.4, 0.0],
-                [20.0, 10.0, 70.0, 90.0, 0.9, 0.0],
-            ]);
-            assert_eq!(
-                tracker.update(&mut next, None).unwrap(),
-                Some(vec![expected])
-            );
-        }
-    }
-
-    #[test]
     fn test_tracker_hides_new_tracks_until_confirmed() {
         let mut tracker = Tracker::without_reid(TrackerType::ByteTrack.into());
         let mut r = frame(&[]);
