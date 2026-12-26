@@ -397,11 +397,11 @@ YOLO("yolo26n.pt").export(format="onnx", embed=1)  # 或 format="openvino"
 
 YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并覆盖标准任务变体。YOLO26 还包含用于语义分割的 `-sem`、用于深度估计的 `-depth`，以及 `--ocr` 使用的 `-text` 旋转框文字检测模型，文字由 PaddleOCR 的 `PP-OCRv6_medium_rec.onnx` 识别模型、其 PP-OCRv5 语言模型和 `PP-LCNet_x0_25_textline_ori.onnx` 方向分类模型识别（Apache-2.0）：
 
-| 系列   | 变体                                                                                                                        |
-| ------ | --------------------------------------------------------------------------------------------------------------------------- |
+| 系列   | 变体                                                                                                             |
+| ------ | ---------------------------------------------------------------------------------------------------------------- |
 | YOLO26 | `yolo26{n,s,m,l,x}.onnx`、`yolo26{n,s,m,l,x}-seg.onnx`、`-sem`\*、`-depth`\*、`-cls`、`-pose`、`-obb`、`-text`\* |
-| YOLO11 | `yolo11{n,s,m,l,x}.onnx`、`yolo11{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                             |
-| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`、`yolov8{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                             |
+| YOLO11 | `yolo11{n,s,m,l,x}.onnx`、`yolo11{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                  |
+| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`、`yolov8{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                  |
 
 \* `-sem`（语义分割）、`-depth`（深度估计）和 `-text`（场景文字）仅支持 YOLO26。
 
