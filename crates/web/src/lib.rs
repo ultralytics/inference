@@ -931,7 +931,7 @@ fn load_tracker(
     };
     if slot.as_ref().is_none_or(|(n, _)| *n != name) {
         let config = TrackerConfig::load(&name).map_err(err_ctx("failed to load tracker"))?;
-        *slot = Some((name, Tracker::without_reid(config)));
+        *slot = Some((name, Tracker::new(config)));
     }
     Ok(slot.as_mut().map(|(_, t)| t))
 }
@@ -991,7 +991,7 @@ fn track(
     loose: Option<&Results>,
     masks: &[InstanceMask],
 ) -> Result<Vec<u8>, JsError> {
-    let rows = (tracker.update(results, loose)).map_err(err_ctx("tracking failed"))?;
+    let rows = tracker.update(results, loose);
     let mut overlay = Vec::new();
     match rows {
         Some(rows) => rows

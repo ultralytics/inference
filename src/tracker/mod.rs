@@ -3,8 +3,7 @@
 //! Multi-object tracking, ported from the Ultralytics trackers.
 //!
 //! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack` and
-//! `Ultralytics Tracker` (the default), with sparse optical flow camera motion compensation and `ReID`
-//! appearance features from an ONNX model.
+//! `Ultralytics Tracker` (the default), with sparse optical flow camera motion compensation.
 //!
 //! [`YOLOModel::track`] runs it like `model.track(persist=True)` in Ultralytics: it keeps the
 //! tracked detections, replaces their boxes with the Kalman filter estimate and adds a track id
@@ -38,30 +37,23 @@
     clippy::suspicious_operation_groupings
 )]
 
-mod bot_sort;
 mod byte_tracker;
 mod config;
-mod deep_oc_sort;
 mod fast_tracker;
 mod gmc;
 mod kalman_filter;
 mod matching;
 mod oc_sort;
-#[cfg(not(target_arch = "wasm32"))]
-mod reid;
 mod track_tracker;
 mod ultralytics_tracker;
 
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
-use ndarray::{Array2, Array3, Axis};
+use ndarray::{Array2, Axis};
 
-use crate::error::Result;
 use crate::inference::InferenceConfig;
 use crate::metadata::ModelMetadata;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::model::YOLOModel;
 use crate::results::{Boxes, Keypoints, Masks, Obb, Results};
 use crate::task::Task;
 use crate::utils::calculate_iou;
@@ -72,10 +64,6 @@ type Mat8 = [[f64; 8]; 8];
 type Row = ([f32; 4], Option<f32>, f32, f32);
 /// A 2x3 affine camera motion from the previous frame to the current one.
 type Warp = [[f64; 3]; 2];
-/// The `ReID` features of `[x, y, w, h]` boxes of an image, `None` where a crop is empty. A
-/// function, so the tracker builds where no `ReID` model runs, like the browser.
-type Embed =
-    Box<dyn FnMut(&Array3<u8>, &[[f32; 4]]) -> Result<Vec<Option<Vec<f32>>>> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum State {
@@ -109,9 +97,6 @@ struct Track {
     start_frame: u32,
     /// Matched frames since the track started (`TrackTrack`).
     tracklet_len: u32,
-    /// Unit appearance feature of the latest detection, and its moving average.
-    curr_feat: Option<Vec<f32>>,
-    smooth_feat: Option<Vec<f32>>,
     /// Recent observed `xyxy` boxes by frame, oldest first (`OC-SORT`, `TrackTrack`).
     observations: VecDeque<(u32, [f32; 4])>,
     /// Latest observed box, `-1` before any (`OC-SORT`).
@@ -135,13 +120,8 @@ struct Track {
 }
 
 impl Track {
-    /// A detection from row `idx` of its frame's results, with its appearance feature.
-    fn new(
-        kind: TrackerType,
-        (mut xywh, mut angle, score, cls): Row,
-        idx: usize,
-        feat: Option<Vec<f32>>,
-    ) -> Self {
+    /// A detection from row `idx` of its frame's results.
+    fn new(kind: TrackerType, (mut xywh, mut angle, score, cls): Row, idx: usize) -> Self {
         // Keep oriented boxes long side first, so equal boxes always give equal measurements.
         if let Some(a) = angle.as_mut()
             && xywh[2] < xywh[3]
@@ -150,7 +130,6 @@ impl Track {
             *a += PI / 2.0;
         }
         let (mean, cov) = kind.initiate(xywh.map(f64::from));
-        let curr_feat = feat.and_then(|mut f| bot_sort::normalize_in_place(&mut f).then_some(f));
         Self {
             kind,
             mean,
@@ -159,7 +138,6 @@ impl Track {
             cls,
             angle,
             idx,
-            curr_feat,
             last_observation: [-1.0; 4],
             prev_score: score,
             ..Self::default()
@@ -324,7 +302,6 @@ pub struct Tracker {
     frame_id: u32,
     last_id: u64,
     gmc: Option<gmc::Gmc>,
-    reid: Option<Embed>,
     ultralytics: ultralytics_tracker::UltralyticsTracker,
     frame_dt: f64,
     gap: f64,
@@ -332,33 +309,11 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Create a tracker for the detections of `model`, loading the `ReID` model of `config` on
-    /// the same device when it matches by appearance.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the `ReID` model cannot be downloaded or loaded.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(config: TrackerConfig, model: &YOLOModel) -> Result<Self> {
-        let reid = (config.tracker_type.gmc_reid() && config.with_reid)
-            .then(|| reid::Reid::new(model, &config.model))
-            .transpose()?
-            .map(|mut r| {
-                Box::new(move |img: &Array3<u8>, b: &[[f32; 4]]| r.embed(img, b)) as Embed
-            });
-        Ok(Self::with_reid(config, reid))
-    }
-
-    /// A tracker without the `ReID` model of `with_reid`, which [`Tracker::new`] loads, so it
-    /// matches by motion alone. The browser build has only this one.
+    /// Create a tracker.
     #[must_use]
-    pub fn without_reid(config: TrackerConfig) -> Self {
-        Self::with_reid(config, None)
-    }
-
-    fn with_reid(config: TrackerConfig, reid: Option<Embed>) -> Self {
+    pub fn new(config: TrackerConfig) -> Self {
         let kind = config.tracker_type;
-        let gmc = (kind.gmc_reid() || kind == TrackerType::UltralyticsTracker)
+        let gmc = (kind.gmc() || kind == TrackerType::UltralyticsTracker)
             && config.gmc_method == GmcMethod::SparseOptFlow;
         Self {
             config,
@@ -367,7 +322,6 @@ impl Tracker {
             frame_id: 0,
             last_id: 0,
             gmc: gmc.then(gmc::Gmc::default),
-            reid,
             ultralytics: ultralytics_tracker::UltralyticsTracker::new(),
             frame_dt: 1.0 / 30.0,
             gap: 1.0,
@@ -377,10 +331,10 @@ impl Tracker {
 
     /// Forget every track and the previous frame, and restart the ids at 1.
     pub fn reset(&mut self) {
-        let (reid, still) = (self.reid.take(), self.still);
+        let still = self.still;
         let ut = &mut self.ultralytics;
         let (classes, nms, conf) = (ut.classes.take(), ut.nms, ut.conf);
-        *self = Self::with_reid(self.config.clone(), reid);
+        *self = Self::new(self.config.clone());
         let ut = &mut self.ultralytics;
         (self.still, ut.classes, ut.nms, ut.conf) = (still, classes, nms, conf);
     }
@@ -460,22 +414,14 @@ impl Tracker {
     ///
     /// Returns the rows of `result` before the update that its rows now are, for data kept
     /// outside it, or `None` when `result` is unchanged.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the `ReID` model fails.
-    pub fn update(
-        &mut self,
-        result: &mut Results,
-        loose: Option<&Results>,
-    ) -> Result<Option<Vec<usize>>> {
+    pub fn update(&mut self, result: &mut Results, loose: Option<&Results>) -> Option<Vec<usize>> {
         let kind = self.config.tracker_type;
         let feats = result.feats.take();
         let rows = detections(result);
         if rows.is_none()
             && (result.semantic_mask.is_some() || result.depth.is_some() || result.probs.is_some())
         {
-            return Ok(None);
+            return None;
         }
         // A frame without detections still ages the tracks.
         let mut rows = rows.unwrap_or_default();
@@ -487,7 +433,7 @@ impl Tracker {
         let warp = self.gmc.as_mut().map(|g| g.apply(&result.orig_img, follow));
 
         if kind == TrackerType::UltralyticsTracker {
-            return Ok(self.step_ultralytics(result, &rows, warp, feats.as_ref(), loose));
+            return self.step_ultralytics(result, &rows, warp, feats.as_ref(), loose);
         }
 
         // High and low score rows; `TrackTrack` keeps degenerate boxes, the others drop them
@@ -504,12 +450,6 @@ impl Tracker {
                 low.push(i);
             }
         }
-        // Appearance features of the rows that can match by appearance.
-        let embedded = if kind == TrackerType::TrackTrack {
-            high.len()
-        } else {
-            high.len() + low.len()
-        };
         if let Some(l) = loose.filter(|_| kind == TrackerType::TrackTrack && n > 0) {
             rows.extend(recovered(result, l, c.track_high_thresh));
         }
@@ -519,32 +459,17 @@ impl Tracker {
             .copied()
             .chain(n..rows.len())
             .collect();
-        let feats = match &mut self.reid {
-            Some(embed) => {
-                let crops: Vec<[f32; 4]> = order[..embedded].iter().map(|&i| rows[i].0).collect();
-                embed(&result.orig_img, &crops)?
-            }
-            None => Vec::new(),
-        };
         // A recovered box has no row of its own and takes the last one, like index -1 does.
-        let mut feats = feats.into_iter();
         let dets: Vec<Track> = order
             .iter()
-            .map(|&i| {
-                Track::new(
-                    kind,
-                    rows[i],
-                    i.min(n.saturating_sub(1)),
-                    feats.next().flatten(),
-                )
-            })
+            .map(|&i| Track::new(kind, rows[i], i.min(n.saturating_sub(1))))
             .collect();
         if kind == TrackerType::TrackTrack {
             self.step_tracktrack(dets, (high.len(), low.len()), warp);
         } else {
             self.step(dets, high.len(), warp);
         }
-        Ok(self.write(result))
+        self.write(result)
     }
 
     /// Keep the rows of the tracks shown this frame in `result`, with their boxes and ids, and
@@ -677,7 +602,7 @@ mod tests {
             TrackerType::FastTrack,
             TrackerType::TrackTrack,
         ] {
-            let mut tracker = Tracker::without_reid(kind.into());
+            let mut tracker = Tracker::new(kind.into());
             let mut ids = Vec::new();
             for step in 0..6u8 {
                 let dx = f32::from(step) * 4.0;
@@ -685,7 +610,7 @@ mod tests {
                     [10.0 + dx, 10.0, 60.0 + dx, 90.0, 0.9, 0.0],
                     [300.0 - dx, 200.0, 360.0 - dx, 300.0, 0.8, 2.0],
                 ]);
-                tracker.update(&mut r, None).unwrap();
+                tracker.update(&mut r, None);
                 let boxes = r.boxes.unwrap();
                 ids.push(boxes.id().unwrap().to_vec());
                 assert!((boxes.xyxy()[[0, 0]] - (10.0 + dx)).abs() < 1.0, "{kind:?}");
@@ -696,8 +621,8 @@ mod tests {
 
     #[test]
     fn test_ultralytics_tracker_follows_obb_and_segment_rows() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        let mut tracker_seg = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
+        let mut tracker_seg = Tracker::new(TrackerType::UltralyticsTracker.into());
         for step in 0..4u8 {
             let dx = f32::from(step) * 4.0;
             let mut r = frame(&[]);
@@ -706,7 +631,7 @@ mod tests {
                 ndarray::array![[100.0 + dx, 100.0, 40.0, 20.0, 0.3, 0.9, 2.0]],
                 (480, 640),
             ));
-            tracker.update(&mut r, None).unwrap();
+            tracker.update(&mut r, None);
             if step == 3 {
                 let obb = r.obb.unwrap();
                 assert_eq!(obb.id().unwrap().to_vec(), vec![1.0]);
@@ -717,7 +642,7 @@ mod tests {
                 ndarray::Array3::zeros((1, 480, 640)),
                 (480, 640),
             ));
-            tracker_seg.update(&mut r, None).unwrap();
+            tracker_seg.update(&mut r, None);
             if step == 3 {
                 assert_eq!(r.boxes.unwrap().id().unwrap().to_vec(), vec![1.0]);
                 assert_eq!(r.masks.unwrap().data.shape()[0], 1);
@@ -728,10 +653,10 @@ mod tests {
     #[test]
     fn test_ultralytics_tracker_keeps_still_image_detections_without_a_track() {
         for (still, kept) in [(true, 1), (false, 0)] {
-            let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+            let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
             tracker.set_still(still);
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.3, 0.0]]);
-            tracker.update(&mut r, None).unwrap();
+            tracker.update(&mut r, None);
             assert_eq!(r.boxes.unwrap().len(), kept);
             // With `classes` set, only the requested classes come back, at most `max_det` of them.
             tracker.ultralytics.classes = Some((vec![0], 1));
@@ -741,7 +666,7 @@ mod tests {
                     [200.0, 10.0, 260.0, 90.0, 0.9, 1.0],
                     [400.0, 10.0, 460.0, 90.0, 0.8, 0.0],
                 ]);
-                tracker.update(&mut r, None).unwrap();
+                tracker.update(&mut r, None);
                 let b = r.boxes.unwrap();
                 assert!(b.len() <= 1 && b.cls().iter().all(|&c| c == 0.0), "{still}");
             }
@@ -750,19 +675,19 @@ mod tests {
 
     #[test]
     fn test_ultralytics_tracker_advances_by_the_skipped_frames() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
         tracker.set_gap(0);
         assert!((tracker.gap - 1.0).abs() < 1e-12);
         tracker.set_gap(4);
         assert!((tracker.frame_dt * tracker.gap - 4.0 / 30.0).abs() < 1e-12);
         // One update spends the gap, so the next frame advances by one frame again.
-        tracker.update(&mut frame(&[]), None).unwrap();
+        tracker.update(&mut frame(&[]), None);
         assert!((tracker.gap - 1.0).abs() < 1e-12);
     }
 
     #[test]
     fn test_ultralytics_tracker_detects_fainter_boxes_on_video_only() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
         let mut metadata = ModelMetadata {
             embed: 1,
             ..ModelMetadata::default()
@@ -790,8 +715,8 @@ mod tests {
 
     #[test]
     fn test_ultralytics_tracker_ages_by_the_source_frame_rate() {
-        let mut slow = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
-        let mut fast = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut slow = Tracker::new(TrackerType::UltralyticsTracker.into());
+        let mut fast = Tracker::new(TrackerType::UltralyticsTracker.into());
         slow.set_fps(15.0);
         fast.set_fps(60.0);
         assert!(slow.frame_dt > fast.frame_dt * 3.9);
@@ -803,7 +728,7 @@ mod tests {
 
     #[test]
     fn test_ultralytics_tracker_leaves_semantic_depth_and_classification_results_unchanged() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
         let mut results = Vec::new();
         for kind in 0..3 {
             let mut r = frame(&[]);
@@ -816,7 +741,7 @@ mod tests {
             results.push(r);
         }
         for r in &mut results {
-            assert_eq!(tracker.update(r, None).unwrap(), None);
+            assert_eq!(tracker.update(r, None), None);
         }
         // They are not frames of a video: no frame counted, so the first box result is frame 1.
         assert_eq!(tracker.frame_id, 0);
@@ -824,11 +749,11 @@ mod tests {
 
     #[test]
     fn test_tracker_reset_forgets_tracks_but_keeps_the_still_flag() {
-        let mut tracker = Tracker::without_reid(TrackerType::UltralyticsTracker.into());
+        let mut tracker = Tracker::new(TrackerType::UltralyticsTracker.into());
         tracker.set_fps(60.0);
         for _ in 0..4 {
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
-            tracker.update(&mut r, None).unwrap();
+            tracker.update(&mut r, None);
         }
         assert!(!tracker.ultralytics.is_empty());
         tracker.set_still(true);
@@ -840,32 +765,32 @@ mod tests {
 
     #[test]
     fn test_tracker_hides_new_tracks_until_confirmed() {
-        let mut tracker = Tracker::without_reid(TrackerType::ByteTrack.into());
+        let mut tracker = Tracker::new(TrackerType::ByteTrack.into());
         let mut r = frame(&[]);
-        tracker.update(&mut r, None).unwrap();
+        tracker.update(&mut r, None);
         let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
-        tracker.update(&mut r, None).unwrap();
+        tracker.update(&mut r, None);
         assert!(r.boxes.unwrap().is_empty());
         let mut r = frame(&[[11.0, 10.0, 61.0, 90.0, 0.9, 0.0]]);
-        tracker.update(&mut r, None).unwrap();
+        tracker.update(&mut r, None);
         assert_eq!(r.boxes.unwrap().id().unwrap().to_vec(), vec![1.0]);
         let mut config: TrackerConfig = TrackerType::UltralyticsTracker.into();
         config.new_track_thresh = 0.3;
-        let mut tracker = Tracker::without_reid(config);
+        let mut tracker = Tracker::new(config);
         assert!((0..60).any(|_| {
             let mut r = frame(&[[10.0, 10.0, 60.0, 90.0, 0.45, 0.0]]);
-            tracker.update(&mut r, None).unwrap();
+            tracker.update(&mut r, None);
             !r.boxes.unwrap().is_empty()
         }));
     }
 
     #[test]
     fn test_tracker_keeps_boxes_without_ids_on_a_frame_with_no_track_to_show() {
-        let mut tracker = Tracker::without_reid(TrackerType::ByteTrack.into());
+        let mut tracker = Tracker::new(TrackerType::ByteTrack.into());
         let mut first = frame(&[[10.0, 10.0, 60.0, 90.0, 0.9, 0.0]]);
-        tracker.update(&mut first, None).unwrap();
+        tracker.update(&mut first, None);
         let mut second = frame(&[[400.0, 300.0, 460.0, 380.0, 0.9, 0.0]]);
-        tracker.update(&mut second, None).unwrap();
+        tracker.update(&mut second, None);
         let boxes = second.boxes.unwrap();
         assert_eq!((boxes.data.nrows(), boxes.data.ncols()), (0, 6));
         assert!(boxes.id().is_none());

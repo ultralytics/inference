@@ -542,14 +542,12 @@ impl SourceTracker {
             );
             process::exit(1);
         }
-        let tracker = crate::tracker::TrackerConfig::load(name)
-            .and_then(|c| crate::tracker::Tracker::new(c, model))
-            .unwrap_or_else(|e| {
-                error!("{e}");
-                process::exit(1);
-            });
+        let config = crate::tracker::TrackerConfig::load(name).unwrap_or_else(|e| {
+            error!("{e}");
+            process::exit(1);
+        });
         Self {
-            tracker,
+            tracker: crate::tracker::Tracker::new(config),
             source: None,
             frame_idx: 0,
         }
@@ -572,10 +570,8 @@ impl SourceTracker {
         }
         self.frame_idx = frame_idx;
         let loose = results.drain(1..).next();
-        if let Some(result) = results.first_mut()
-            && let Err(e) = self.tracker.update(result, loose.as_ref())
-        {
-            error!("Tracking failed: {e}");
+        if let Some(result) = results.first_mut() {
+            self.tracker.update(result, loose.as_ref());
         }
         results
     }

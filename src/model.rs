@@ -1586,8 +1586,7 @@ impl YOLOModel {
     ///
     /// # Errors
     ///
-    /// Returns an error if the image can't be loaded, inference fails, or the tracker or its
-    /// `ReID` model can't be loaded.
+    /// Returns an error if the image can't be loaded, inference fails, or the tracker can't be loaded.
     #[cfg(feature = "track")]
     pub fn track<P: AsRef<Path>>(&mut self, path: P, tracker: &str) -> Result<Vec<Results>> {
         self.tracked(tracker, |model| model.predict(path))
@@ -1597,7 +1596,7 @@ impl YOLOModel {
     ///
     /// # Errors
     ///
-    /// Returns an error if inference fails, or the tracker or its `ReID` model can't be loaded.
+    /// Returns an error if inference fails, or the tracker can't be loaded.
     #[cfg(feature = "track")]
     pub fn track_image(
         &mut self,
@@ -1623,7 +1622,7 @@ impl YOLOModel {
     ) -> Result<Vec<Results>> {
         use crate::tracker::{Tracker, TrackerConfig};
         if !matches!(&self.tracker, Some((name, _)) if name == tracker) {
-            let new = Tracker::new(TrackerConfig::load(tracker)?, self)?;
+            let new = Tracker::new(TrackerConfig::load(tracker)?);
             self.tracker = Some((tracker.to_owned(), new));
         }
         let saved = self.config.clone();
@@ -1636,7 +1635,7 @@ impl YOLOModel {
         let mut results = results?;
         let loose = results.drain(1..).next();
         if let (Some((_, t)), Some(result)) = (&mut self.tracker, results.first_mut()) {
-            t.update(result, loose.as_ref())?;
+            t.update(result, loose.as_ref());
         }
         Ok(results)
     }

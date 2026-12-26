@@ -48,7 +48,7 @@ cargo run -- predict              # e2e smoke test, downloads yolo26n.onnx and i
 - Pipeline: `src/source.rs` → `src/preprocessing.rs` → `src/model.rs` (`YOLOModel`, ONNX Runtime session, configured by `InferenceConfig` in `src/inference.rs`) → `src/postprocessing.rs` → `src/results.rs` (mirrors the Ultralytics Python `Results` API). Tiling in `src/model/tiling.rs`, batching in `src/batch.rs`.
 - Model metadata and auto-download: `src/metadata.rs`, `src/download.rs`. Devices/providers: `src/device.rs`; native OpenVINO IR: `src/openvino.rs`; fused CUDA preprocessing: `src/cuda_inference.rs`.
 - Drawing: `src/annotate.rs`, `src/visualizer/`; saving: `src/io.rs`; OCR: `src/ocr.rs`.
-- Tracking (`track` feature): `src/tracker/`, one file per tracker like `ultralytics/trackers`; `byte_tracker.rs` holds the shared step, `ultralytics_tracker.rs` (the default) is its own filter. Builds for wasm without `reid.rs`.
+- Tracking (`track` feature): `src/tracker/`, laid out like `ultralytics/trackers`; `byte_tracker.rs` holds the step BoT-SORT, OC-SORT, Deep OC-SORT and FastTrack share, `ultralytics_tracker.rs` (the default) is its own filter. Builds for wasm too.
 - Browser: `crates/web` (`ultralytics-inference-web`, wasm32-only, `publish = false`, excluded from `default-members`) and the npm package `@ultralytics/yolo` in `web/` (`web/src/index.ts`).
 
 ## Conventions
