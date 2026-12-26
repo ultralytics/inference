@@ -175,8 +175,7 @@ frame();
   webcam.
 - `ultralytics-tracker.yaml` also matches by detector appearance when the ONNX or LiteRT model was exported with
   `embed=1` (`ultralytics>=8.4.234`, `YOLO("yolo26n.pt").export(format="onnx", embed=1)`); without it, it matches by motion alone.
-- ReID appearance matching runs only in the native crate, and is off by default in Ultralytics too. Custom tracker YAML
-  files are native only as well.
+- Custom tracker YAML files work only in the native crate.
 
 ## ✨ Models
 

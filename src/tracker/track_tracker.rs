@@ -1,12 +1,11 @@
 // Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
 //! `TrackTrack`: one association of all tracks with all detections over a combined cost of
-//! height-modulated `IoU`, appearance, confidence and corner motion, matched iteratively with a
+//! height-modulated `IoU`, confidence and corner motion, matched iteratively with a
 //! falling threshold, and new tracks only where no track already is.
 
 use ndarray::{Array2, s};
 
-use super::bot_sort::dot;
 use super::{State, Track, Tracker, Warp, pair};
 use crate::utils::calculate_iou;
 
@@ -25,7 +24,6 @@ fn corner_directions(a: &[f32; 4], b: &[f32; 4]) -> [[f32; 2]; 4] {
 impl Track {
     fn tt_activate(&mut self, id: u64, frame: u32, min_track_len: u32) {
         self.id = id;
-        self.smooth_feat.clone_from(&self.curr_feat);
         self.record(frame, self.xyxy(), DELTA_T as usize + 1);
         self.state = if min_track_len <= 1 {
             State::Tracked
@@ -59,9 +57,6 @@ impl Track {
             self.corner_velocity = v.map(|[x, y]| [x / DELTA_T as f32, y / DELTA_T as f32]);
         }
         self.score = det.score;
-        if let Some(f) = &det.curr_feat {
-            self.update_features(f, 0.95 + 0.05 * (1.0 - self.score));
-        }
         if reactivate || self.state == State::Tracked || self.tracklet_len + 1 >= min_track_len {
             (self.state, self.activated) = (State::Tracked, true);
         }
@@ -146,7 +141,6 @@ impl Tracker {
     /// `TrackTrack` cost between arena indices.
     fn tt_cost(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
-        let has_reid = self.reid.is_some();
         let t_boxes: Vec<([f32; 4], [f32; 4])> = tracks
             .iter()
             .map(|&t| {
@@ -165,17 +159,7 @@ impl Tracker {
             let (t, d) = (&all[tracks[i]], &all[dets[j]]);
             let h_over = a[3].min(b[3]) - a[1].max(b[1]);
             let h_union = a[3].max(b[3]) - a[1].min(b[1]);
-            let hmiou = 1.0 - (h_over / (h_union + 1e-9)).clamp(0.0, 1.0) * iou;
-            let feats = (
-                t.smooth_feat.as_ref().or(t.curr_feat.as_ref()),
-                &d.curr_feat,
-            );
-            let mut cost = match (has_reid, feats) {
-                (true, (Some(a), Some(b))) => {
-                    c.iou_weight * hmiou + c.reid_weight * (1.0 - dot(a, b)).clamp(0.0, 1.0)
-                }
-                _ => hmiou,
-            };
+            let mut cost = 1.0 - (h_over / (h_union + 1e-9)).clamp(0.0, 1.0) * iou;
             cost += c.conf_weight * (2.0f32.mul_add(t.score, -t.prev_score) - d.score).abs();
             let dirs = corner_directions(&b, &hist);
             let angle: f32 = t

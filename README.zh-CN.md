@@ -73,7 +73,7 @@
 - 🏷️ **自动读取元数据**：自动读取 ONNX 模型中的类别名称、任务类型和输入尺寸。
 - ⬇️ **自动下载**：本地不存在时，自动下载支持的 YOLO26、YOLO11 和 YOLOv8 ONNX 模型（尺寸：n/s/m/l/x）。
 - 🖼️ **多输入源**：支持图片、目录、glob 模式、视频文件、摄像头和流。
-- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack、TrackTrack 和 Ultralytics Tracker（默认），支持相机运动补偿和 ReID，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
+- 🎞️ **目标跟踪**：BoT-SORT、ByteTrack、OC-SORT、Deep OC-SORT、FastTrack、TrackTrack 和 Ultralytics Tracker（默认），支持相机运动补偿，结果与 Ultralytics 一致（`track` 特性），也可在浏览器中使用。
 - 🪶 **轻量运行时**：不需要 PyTorch、TensorFlow 或 Python 运行时。
 
 ## ✨ 模型
@@ -322,7 +322,7 @@ ultralytics-inference predict --model yolo26n.onnx --source image.jpg
 ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ultralytics-tracker.yaml
 ```
 
-`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`model: auto` 时 `with_reid: True` 会下载 `yolo26n-reid.onnx`（`ultralytics-tracker` 不会）。`gmc_method` 支持 `sparseOptFlow` 和 `none`。在图外运行 NMS 的检测模型上，`ultralytics-tracker` 还会像 Ultralytics 一样，把被重叠的相邻框经 NMS 移除的框还给最近出现过的 ID。分块推理不使用此功能。在视频中，`--conf` 决定哪些框可以开始或显示跟踪；对于检测模型，较弱的检测框仍会帮助跟踪器判断场景。
+`track` 接受所有 `predict` 选项以及 `--tracker`，即跟踪器名称（`botsort`、`bytetrack`、`ocsort`、`deepocsort`、`fasttrack`、`tracktrack`、`ultralytics-tracker`，可带或不带 `.yaml`）或包含 [Ultralytics 跟踪器配置](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers) 键的 YAML 文件。与 Ultralytics 一样，默认使用 `ultralytics-tracker.yaml`、`--conf 0.1`，并保存到 `runs/<task>/track`。`gmc_method` 支持 `sparseOptFlow` 和 `none`。在图外运行 NMS 的检测模型上，`ultralytics-tracker` 还会像 Ultralytics 一样，把被重叠的相邻框经 NMS 移除的框还给最近出现过的 ID。分块推理不使用此功能。在视频中，`--conf` 决定哪些框可以开始或显示跟踪；对于检测模型，较弱的检测框仍会帮助跟踪器判断场景。
 
 `ultralytics-tracker` 默认仅按运动匹配；模型以 `embed=1` 导出（`ultralytics>=8.4.234`）时，还会按检测器外观匹配，`embed=1` 会把最细的 Detect 特征图追加为最后一个输出。支持 ONNX 和 OpenVINO IR 模型：
 
@@ -395,15 +395,15 @@ YOLO("yolo26n.pt").export(format="onnx", embed=1)  # 或 format="openvino"
 
 **可自动下载的模型：**
 
-YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并覆盖标准任务变体。YOLO26 还包含用于语义分割的 `-sem`、用于深度估计的 `-depth`、用于跟踪外观特征的 `-reid`，以及 `--ocr` 使用的 `-text` 旋转框文字检测模型，文字由 PaddleOCR 的 `PP-OCRv6_medium_rec.onnx` 识别模型、其 PP-OCRv5 语言模型和 `PP-LCNet_x0_25_textline_ori.onnx` 方向分类模型识别（Apache-2.0）：
+YOLOv8、YOLO11 和 YOLO26 ONNX 模型支持 **n / s / m / l / x** 尺寸，并覆盖标准任务变体。YOLO26 还包含用于语义分割的 `-sem`、用于深度估计的 `-depth`，以及 `--ocr` 使用的 `-text` 旋转框文字检测模型，文字由 PaddleOCR 的 `PP-OCRv6_medium_rec.onnx` 识别模型、其 PP-OCRv5 语言模型和 `PP-LCNet_x0_25_textline_ori.onnx` 方向分类模型识别（Apache-2.0）：
 
-| 系列   | 变体                                                                                                                        |
-| ------ | --------------------------------------------------------------------------------------------------------------------------- |
-| YOLO26 | `yolo26{n,s,m,l,x}.onnx`、`yolo26{n,s,m,l,x}-seg.onnx`、`-sem`\*、`-depth`\*、`-cls`、`-pose`、`-obb`、`-text`\*、`-reid`\* |
-| YOLO11 | `yolo11{n,s,m,l,x}.onnx`、`yolo11{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                             |
-| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`、`yolov8{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                             |
+| 系列   | 变体                                                                                                             |
+| ------ | ---------------------------------------------------------------------------------------------------------------- |
+| YOLO26 | `yolo26{n,s,m,l,x}.onnx`、`yolo26{n,s,m,l,x}-seg.onnx`、`-sem`\*、`-depth`\*、`-cls`、`-pose`、`-obb`、`-text`\* |
+| YOLO11 | `yolo11{n,s,m,l,x}.onnx`、`yolo11{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                  |
+| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`、`yolov8{n,s,m,l,x}-seg.onnx`、`-cls`、`-pose`、`-obb`                                  |
 
-\* `-sem`（语义分割）、`-depth`（深度估计）、`-text`（场景文字）和 `-reid`（跟踪外观特征）仅支持 YOLO26。
+\* `-sem`（语义分割）、`-depth`（深度估计）和 `-text`（场景文字）仅支持 YOLO26。
 
 **输入源选项：**
 
@@ -685,18 +685,15 @@ inference/
 │   │   └── predict.rs      # predict 和 track 命令实现
 │   ├── tracker/            # 目标跟踪（track 特性），结构与 ultralytics/trackers 一致
 │   │   ├── mod.rs          # Tracker 和共享的轨迹状态
-│   │   ├── bot_sort.rs     # BoT-SORT 外观匹配
 │   │   ├── byte_tracker.rs # ByteTrack，其他跟踪器在其基础上扩展
 │   │   ├── oc_sort.rs      # OC-SORT
-│   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
 │   │   ├── ultralytics_tracker.rs # Ultralytics Tracker
 │   │   ├── config.rs       # TrackerType、TrackerConfig 和 YAML 配置
 │   │   ├── kalman_filter.rs # 卡尔曼滤波器
 │   │   ├── matching.rs     # 代价矩阵和 LAPJV 分配
-│   │   ├── gmc.rs          # 稀疏光流相机运动补偿
-│   │   └── reid.rs         # ReID 外观特征
+│   │   └── gmc.rs          # 稀疏光流相机运动补偿
 │   └── visualizer/         # 实时可视化（minifb）
 ├── tests/
 │   ├── integration_test.rs # 集成测试
