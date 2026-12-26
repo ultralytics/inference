@@ -661,7 +661,7 @@ impl YoloModel {
                 views.push((data, shape.iter().map(|&d| d as usize).collect()));
             }
             let frame = (&pre, orig_img, speed, inference_shape);
-            decode_views(&self.metadata, tracker, views, &config, frame)?
+            decode_views(&self.metadata, tracker, views, &config, frame)
         };
         results_to_js(
             &results,
@@ -903,7 +903,7 @@ impl YoloPipeline {
         // stamp the real duration onto the result afterwards (as the native path does).
         let speed = Speed::new(pending.pre_ms, inference_ms, 0.0);
         let frame = (&pending.pre, orig_img, speed, inference_shape);
-        let (results, overlay) = decode_views(&self.metadata, tracker, views, &config, frame)?;
+        let (results, overlay) = decode_views(&self.metadata, tracker, views, &config, frame);
         results_to_js(
             &results,
             self.metadata.task,
@@ -946,7 +946,7 @@ fn decode_views(
     mut views: Vec<(&[f32], Vec<usize>)>,
     config: &InferenceConfig,
     (pre, orig_img, speed, inference_shape): (&PreprocessResult, Array3<u8>, Speed, (u32, u32)),
-) -> Result<(Results, Vec<u8>), JsError> {
+) -> (Results, Vec<u8>) {
     // The last `embed` outputs are feature maps, finest first; only a tracker that matches them reads one.
     let features = views.split_off(views.len().saturating_sub(m.embed));
     let tracked = tracker.as_deref_mut().map(|t| {
@@ -978,9 +978,9 @@ fn decode_views(
         }),
     );
     if let Some(t) = tracker {
-        overlay = track(t, &mut results, loose.as_ref(), &masks)?;
+        overlay = track(t, &mut results, loose.as_ref(), &masks);
     }
-    Ok((results, overlay))
+    (results, overlay)
 }
 
 /// Track `results` and its `loose` result with `tracker`, then composite the instance masks of
@@ -990,7 +990,7 @@ fn track(
     results: &mut Results,
     loose: Option<&Results>,
     masks: &[InstanceMask],
-) -> Result<Vec<u8>, JsError> {
+) -> Vec<u8> {
     let rows = tracker.update(results, loose);
     let mut overlay = Vec::new();
     match rows {
@@ -1000,7 +1000,7 @@ fn track(
             .for_each(|m| m.draw(&mut overlay)),
         None => masks.iter().for_each(|m| m.draw(&mut overlay)),
     }
-    Ok(overlay)
+    overlay
 }
 
 /// Scale a normalized detection head's coordinates to model-input pixels in place.

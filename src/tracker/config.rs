@@ -67,7 +67,10 @@ impl TrackerType {
 
     /// Whether it can compensate camera motion.
     pub(super) const fn gmc(self) -> bool {
-        matches!(self, Self::BotSort | Self::DeepOcSort | Self::TrackTrack)
+        matches!(
+            self,
+            Self::BotSort | Self::DeepOcSort | Self::TrackTrack | Self::UltralyticsTracker
+        )
     }
 }
 

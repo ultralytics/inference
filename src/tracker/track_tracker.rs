@@ -56,7 +56,6 @@ impl Track {
             }
             self.corner_velocity = v.map(|[x, y]| [x / DELTA_T as f32, y / DELTA_T as f32]);
         }
-        self.score = det.score;
         if reactivate || self.state == State::Tracked || self.tracklet_len + 1 >= min_track_len {
             (self.state, self.activated) = (State::Tracked, true);
         }

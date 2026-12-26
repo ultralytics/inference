@@ -5,7 +5,7 @@
 //! `BoT-SORT`, `ByteTrack`, `OC-SORT`, `Deep OC-SORT`, `FastTrack`, `TrackTrack` and
 //! `Ultralytics Tracker` (the default), with sparse optical flow camera motion compensation.
 //!
-//! [`YOLOModel::track`] runs it like `model.track(persist=True)` in Ultralytics: it keeps the
+//! [`YOLOModel::track`](crate::YOLOModel::track) runs it like `model.track(persist=True)` in Ultralytics: it keeps the
 //! tracked detections, replaces their boxes with the Kalman filter estimate and adds a track id
 //! to every row, which [`Boxes::id`] and [`Obb::id`] then return.
 //!
@@ -312,9 +312,7 @@ impl Tracker {
     /// Create a tracker.
     #[must_use]
     pub fn new(config: TrackerConfig) -> Self {
-        let kind = config.tracker_type;
-        let gmc = (kind.gmc() || kind == TrackerType::UltralyticsTracker)
-            && config.gmc_method == GmcMethod::SparseOptFlow;
+        let gmc = config.tracker_type.gmc() && config.gmc_method == GmcMethod::SparseOptFlow;
         Self {
             config,
             tracked: Vec::new(),
@@ -453,16 +451,13 @@ impl Tracker {
         if let Some(l) = loose.filter(|_| kind == TrackerType::TrackTrack && n > 0) {
             rows.extend(recovered(result, l, c.track_high_thresh));
         }
-        let order: Vec<usize> = high
+        // A recovered box has no row of its own and takes the last one, like index -1 does.
+        let dets: Vec<Track> = high
             .iter()
             .chain(&low)
             .copied()
             .chain(n..rows.len())
-            .collect();
-        // A recovered box has no row of its own and takes the last one, like index -1 does.
-        let dets: Vec<Track> = order
-            .iter()
-            .map(|&i| Track::new(kind, rows[i], i.min(n.saturating_sub(1))))
+            .map(|i| Track::new(kind, rows[i], i.min(n.saturating_sub(1))))
             .collect();
         if kind == TrackerType::TrackTrack {
             self.step_tracktrack(dets, (high.len(), low.len()), warp);
