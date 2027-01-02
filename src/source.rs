@@ -515,7 +515,8 @@ impl SourceIterator {
             .map_err(|e| InferenceError::ImageError(format!("Failed to download {url}: {e}")))?
             .into_body();
 
-        let bytes = response.read_to_vec().map_err(|e| {
+        // `with_config` sets no size limit, while `Body::read_to_vec` stops at 10 MB.
+        let bytes = response.with_config().read_to_vec().map_err(|e| {
             InferenceError::ImageError(format!("Failed to read response from {url}: {e}"))
         })?;
 
