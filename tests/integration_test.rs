@@ -333,7 +333,7 @@ fn test_default_model_and_images() {
 }
 
 // The tracking tests below need `track` and `video`, which only the coverage job builds together,
-// so the segmentation and ReID models they download stay out of the other jobs.
+// so the segmentation model they download stays out of the other jobs.
 
 /// A 800 px tall window of bus.jpg starting at `x` and `width` wide, or a dark frame for `None`.
 #[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
@@ -495,63 +495,6 @@ fn test_tracked_masks_fit_their_boxes() {
     let (x, y) = (x as u32, y as u32);
     assert_ne!(annotated.get_pixel(x, y), frame.get_pixel(x, y));
     assert_ne!(drawn.get_pixel(x, y), frame.get_pixel(x, y));
-}
-
-/// Appearance re-associates: the camera jumps 120 px while the frame is dark, and `TrackTrack`
-/// keeps the third person's id only when it also matches by `ReID` features. `BoT-SORT` and
-/// `Deep OC-SORT` with `ReID` keep the first two people.
-#[cfg(all(feature = "track", feature = "video", feature = "annotate"))]
-#[test]
-fn test_reid_recovers_a_track_motion_loses() {
-    use ultralytics_inference::YOLOModel;
-
-    if !models_available(&["yolo26n.onnx", "yolo26n-reid.onnx"]) {
-        return;
-    }
-    let bus = image::open(BUS).unwrap();
-    let frames: Vec<_> = (0..10u32)
-        .map(|i| {
-            let x = match i {
-                0..5 => Some(i * 10),
-                5 | 6 => None,
-                _ => Some(160 + (i - 7) * 10),
-            };
-            bus_window(&bus, x, 560)
-        })
-        .collect();
-    let dir = tempdir().unwrap();
-    let last_ids = |tracker: &str, with_reid: &str| {
-        let yaml = dir.path().join(format!("{tracker}_reid_{with_reid}.yaml"));
-        let config = format!("tracker_type: {tracker}\ngmc_method: none\nwith_reid: {with_reid}\n");
-        std::fs::write(&yaml, config).unwrap();
-        let mut model = YOLOModel::load("yolo26n.onnx").unwrap();
-        let mut ids = Vec::new();
-        for frame in &frames {
-            let results = model
-                .track_image(frame, String::new(), yaml.to_str().unwrap())
-                .unwrap();
-            ids = results[0]
-                .boxes
-                .as_ref()
-                .and_then(|b| b.id().map(|i| i.to_vec()))
-                .unwrap_or_default();
-        }
-        ids
-    };
-    let (motion, appearance) = (
-        last_ids("tracktrack", "False"),
-        last_ids("tracktrack", "True"),
-    );
-    assert!(!motion.contains(&3.0), "{motion:?}");
-    assert!(appearance.contains(&3.0), "{appearance:?}");
-    // The other appearance trackers keep the first two people across the jump with ReID too.
-    for tracker in ["botsort", "deepocsort"] {
-        let ids = last_ids(tracker, "True");
-        assert!(
-            ids.contains(&1.0) && ids.contains(&2.0),
-            "{tracker}: {ids:?}"
-        );
-    }
 }
 
 // GPU inference tests. Gated on the `cuda` feature and `#[ignore]`d so they run

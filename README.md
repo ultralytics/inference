@@ -73,7 +73,7 @@ Request an Enterprise License for commercial use at [Ultralytics Licensing](http
 - 🏷️ **Auto Metadata** - Automatically reads class names, task type, and input size from ONNX models
 - ⬇️ **Auto Download** - Downloads supported YOLO26, YOLO11, and YOLOv8 ONNX models (sizes: n/s/m/l/x) when not found locally
 - 🖼️ **Multiple Sources** - Images, directories, glob patterns, video files, webcams, and streams
-- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack, TrackTrack and Ultralytics Tracker (the default) with camera motion compensation and ReID, matching Ultralytics (`track` feature), also in the browser
+- 🎞️ **Object Tracking** - BoT-SORT, ByteTrack, OC-SORT, Deep OC-SORT, FastTrack, TrackTrack and Ultralytics Tracker (the default) with camera motion compensation, matching Ultralytics (`track` feature), also in the browser
 - 🪶 **Lean Runtime** - No PyTorch, TensorFlow, or Python runtime required
 
 ## ✨ Models
@@ -326,8 +326,7 @@ ultralytics-inference track --model yolo26n.onnx --source video.mp4 --tracker ul
 `track` takes every `predict` option plus `--tracker`, a tracker name (`botsort`, `bytetrack`, `ocsort`, `deepocsort`,
 `fasttrack`, `tracktrack`, `ultralytics-tracker`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker
 configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Ultralytics it defaults to
-`ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. `with_reid: True` downloads `yolo26n-reid.onnx` for
-`model: auto` (not for `ultralytics-tracker`). Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
+`ultralytics-tracker.yaml`, `--conf 0.1` and saving to `runs/<task>/track`. Of the `gmc_method` values, `sparseOptFlow` and `none` are supported.
 On detection models that run NMS outside the graph, `ultralytics-tracker` can also give a recently seen ID back the box
 that NMS removed under an overlapping neighbor, as Ultralytics does. Tiled inference skips this. On video, `--conf` decides
 which boxes start or show a track. With detection models, weaker boxes still help it read the scene.
@@ -404,15 +403,15 @@ On CPU, ONNX Runtime widens an FP16 ONNX graph to FP32 weights while it builds t
 
 **Auto-downloadable models:**
 
-YOLOv8, YOLO11, and YOLO26 ONNX models in sizes **n / s / m / l / x** are supported for auto-download across the standard task variants. YOLO26 also includes `-sem` for semantic segmentation, `-depth` for depth estimation, `-reid` for tracking appearance features and `-text` for the OBB text detectors that `--ocr` reads with the PaddleOCR `PP-OCRv6_medium_rec.onnx` recognizer, its PP-OCRv5 language models and the `PP-LCNet_x0_25_textline_ori.onnx` orientation classifier (Apache-2.0):
+YOLOv8, YOLO11, and YOLO26 ONNX models in sizes **n / s / m / l / x** are supported for auto-download across the standard task variants. YOLO26 also includes `-sem` for semantic segmentation, `-depth` for depth estimation and `-text` for the OBB text detectors that `--ocr` reads with the PaddleOCR `PP-OCRv6_medium_rec.onnx` recognizer, its PP-OCRv5 language models and the `PP-LCNet_x0_25_textline_ori.onnx` orientation classifier (Apache-2.0):
 
-| Family | Variants                                                                                                                    |
-| ------ | --------------------------------------------------------------------------------------------------------------------------- |
-| YOLO26 | `yolo26{n,s,m,l,x}.onnx`, `yolo26{n,s,m,l,x}-seg.onnx`, `-sem`\*, `-depth`\*, `-cls`, `-pose`, `-obb`, `-text`\*, `-reid`\* |
-| YOLO11 | `yolo11{n,s,m,l,x}.onnx`, `yolo11{n,s,m,l,x}-seg.onnx`, `-cls`, `-pose`, `-obb`                                             |
-| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`, `yolov8{n,s,m,l,x}-seg.onnx`, `-cls`, `-pose`, `-obb`                                             |
+| Family | Variants                                                                                                         |
+| ------ | ---------------------------------------------------------------------------------------------------------------- |
+| YOLO26 | `yolo26{n,s,m,l,x}.onnx`, `yolo26{n,s,m,l,x}-seg.onnx`, `-sem`\*, `-depth`\*, `-cls`, `-pose`, `-obb`, `-text`\* |
+| YOLO11 | `yolo11{n,s,m,l,x}.onnx`, `yolo11{n,s,m,l,x}-seg.onnx`, `-cls`, `-pose`, `-obb`                                  |
+| YOLOv8 | `yolov8{n,s,m,l,x}.onnx`, `yolov8{n,s,m,l,x}-seg.onnx`, `-cls`, `-pose`, `-obb`                                  |
 
-\* `-sem` (semantic segmentation), `-depth` (depth estimation), `-text` (scene text) and `-reid` (tracking appearance) are YOLO26-only.
+\* `-sem` (semantic segmentation), `-depth` (depth estimation) and `-text` (scene text) are YOLO26-only.
 
 **Source Options:**
 
@@ -699,18 +698,15 @@ inference/
 │   │   └── predict.rs      # Predict and track command implementation
 │   ├── tracker/            # Object tracking (track feature), laid out like ultralytics/trackers
 │   │   ├── mod.rs          # Tracker and the shared track state
-│   │   ├── bot_sort.rs     # BoT-SORT appearance matching
 │   │   ├── byte_tracker.rs # ByteTrack, which the others build on
 │   │   ├── oc_sort.rs      # OC-SORT
-│   │   ├── deep_oc_sort.rs # Deep OC-SORT
 │   │   ├── fast_tracker.rs # FastTrack
 │   │   ├── track_tracker.rs # TrackTrack
 │   │   ├── ultralytics_tracker.rs # Ultralytics Tracker
 │   │   ├── config.rs       # TrackerType, TrackerConfig and YAML configs
 │   │   ├── kalman_filter.rs # Kalman filter
 │   │   ├── matching.rs     # Cost matrices and LAPJV assignment
-│   │   ├── gmc.rs          # Sparse optical flow camera motion compensation
-│   │   └── reid.rs         # ReID appearance features
+│   │   └── gmc.rs          # Sparse optical flow camera motion compensation
 │   └── visualizer/         # Real-time visualization (minifb)
 ├── tests/
 │   ├── integration_test.rs # Integration tests

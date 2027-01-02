@@ -118,9 +118,7 @@ impl Tracker {
         for group in [&tracked, &other] {
             let tracks: Vec<usize> = group.iter().map(|&t| pool[t]).collect();
             let iou = iou_distance(all, &tracks, &dets, true);
-            let raw = self.reid.is_some().then(|| iou.clone());
             let cost = fuse(iou, c.fuse_score, all, &dets);
-            let cost = self.with_appearance(cost, raw.as_ref(), all, &tracks, &dets);
             let (matches, u_t, u_d) = assign(&cost, f64::from(c.match_thresh));
             for (t, d) in matches {
                 apply(all, tracks[t], dets[d], true);

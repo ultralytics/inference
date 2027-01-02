@@ -6,14 +6,13 @@
 use ndarray::Array2;
 
 use super::matching::{assign, fuse, iou_distance};
-use super::{State, Track, Tracker, TrackerConfig, TrackerType, Warp, deep_oc_sort, pair};
+use super::{State, Track, Tracker, TrackerConfig, TrackerType, Warp, pair};
 use crate::utils::calculate_iou;
 
 impl Track {
     /// Start a track with a new id.
     pub(super) fn activate(&mut self, id: u64, frame: u32, c: &TrackerConfig) {
         self.id = id;
-        self.smooth_feat.clone_from(&self.curr_feat);
         self.state = State::Tracked;
         self.activated = frame == 1;
         (self.frame_id, self.start_frame) = (frame, frame);
@@ -27,14 +26,6 @@ impl Track {
 
     /// Correct a track with its matched detection, `reactivate` when the track was lost.
     pub(super) fn update(&mut self, det: &Self, frame: u32, c: &TrackerConfig, reactivate: bool) {
-        if let Some(f) = &det.curr_feat {
-            let alpha = if self.kind == TrackerType::DeepOcSort {
-                deep_oc_sort::feature_alpha(c, det.score)
-            } else {
-                0.9
-            };
-            self.update_features(f, alpha);
-        }
         if self.kind.ocsort() {
             self.record(frame, det.xyxy(), c.delta_t as usize + 2);
         }
@@ -59,13 +50,11 @@ impl Tracker {
     fn dists(&self, all: &[Track], tracks: &[usize], dets: &[usize]) -> Array2<f64> {
         let c = &self.config;
         let iou = iou_distance(all, tracks, dets, false);
-        // Only the appearance cost needs the unfused `IoU` too.
-        let raw = self.reid.is_some().then(|| iou.clone());
         let mut cost = fuse(iou, c.fuse_score, all, dets);
         if c.tracker_type.ocsort() {
             self.add_direction_cost(&mut cost, all, tracks, dets);
         }
-        self.with_appearance(cost, raw.as_ref(), all, tracks, dets)
+        cost
     }
 
     /// One `BYTETracker.update` step for every tracker but `TrackTrack`.
