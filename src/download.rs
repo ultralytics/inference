@@ -474,17 +474,18 @@ mod tests {
     }
 
     /// Serve `body` with a success status for `times` requests on a local port.
-    fn serve(body: &'static str, times: usize) -> String {
+    fn serve(body: impl AsRef<[u8]> + Send + 'static, times: usize) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().take(times).flatten() {
+                let body = body.as_ref();
                 let _ = stream.read(&mut [0u8; 1024]);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                let _ = stream.write_all([head.as_bytes(), body.as_bytes()].concat().as_slice());
+                let _ = stream.write_all([head.as_bytes(), body].concat().as_slice());
             }
         });
         format!("http://{addr}")
@@ -517,6 +518,18 @@ mod tests {
         download_file(&url, &dest).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), pnm);
         assert_eq!(image::open(&dest).unwrap().width(), 2);
+    }
+
+    /// An image URL source loads a file above ureq's default 10 MB body limit.
+    #[test]
+    fn test_large_image_url_loads() {
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2000, 2000)
+            .write_to(&mut bmp, image::ImageFormat::Bmp)
+            .unwrap();
+        let url = format!("{}/large.bmp", serve(bmp.into_inner(), 1));
+        let mut images = crate::source::SourceIterator::new(url.as_str().into()).unwrap();
+        assert_eq!(images.next().unwrap().unwrap().0.width(), 2000);
     }
 
     #[test]
